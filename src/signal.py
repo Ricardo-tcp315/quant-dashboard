@@ -112,7 +112,13 @@ def snapshot(prepared: dict, idx_df: pd.DataFrame, cfg: dict, asof=None,
     out = []
     for s, r in feat.iterrows():
         q = (quotes or {}).get(s, {})
-        price = float(q.get("price") or r["close"])
+        # 没有实时报价时（离线/静态构建/接口抖动），必须退回**不复权价**。
+        # 直接退回 r["close"] 是后复权价，兴业银行会显示成 118 元 —— 这个坑踩过一次。
+        _p = q.get("price")
+        if not _p:
+            _rc = r.get("raw_close")
+            _p = float(_rc) if _rc is not None and pd.notna(_rc) else float(r["close"])
+        price = float(_p)
         lvl, rsc = risk_level(r, cfg)
         pr = meta.get(s, {})
         h = cfg["probability"]["horizons"]
