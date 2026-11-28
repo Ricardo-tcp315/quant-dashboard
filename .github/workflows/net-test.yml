@@ -1,0 +1,21 @@
+name: net-test
+on:
+  workflow_dispatch: {}
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 探测 A 股数据源可达性
+        run: |
+          set +e
+          for u in \
+            "https://hq.sinajs.cn/list=sh600000" \
+            "https://push2.eastmoney.com/api/qt/clist/get?pn=1&pz=5&po=1&np=1&fltt=2&invt=2&fid=f3&fs=m:0+t:6&fields=f12,f14" \
+            "https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_LICO_FN_CPD&pageSize=2&pageNumber=1" \
+            "https://query1.finance.yahoo.com/v8/finance/chart/600000.SS?range=1d&interval=1d" ; do
+            printf "%-95s " "$u"
+            curl -s -o /tmp/o -w "http=%{http_code} t=%{time_total}s size=%{size_download}\n" \
+              --max-time 20 -H "Referer: https://finance.sina.com.cn" -H "User-Agent: Mozilla/5.0" "$u" || echo "  -> FAIL"
+            head -c 120 /tmp/o; echo
+          done
