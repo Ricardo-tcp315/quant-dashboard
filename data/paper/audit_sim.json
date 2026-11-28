@@ -1,0 +1,20 @@
+{
+  "cutoff": "2025-06-13",
+  "start": "2024-11-01",
+  "trades_before_cutoff": 35,
+  "identical": true,
+  "first_diff": null,
+  "top8_identical": true,
+  "top8": [
+    "600016",
+    "601916",
+    "601857",
+    "002602",
+    "601998",
+    "601825",
+    "601319",
+    "600039"
+  ],
+  "tamper": "T0 之后价格×1.5、成交量×3",
+  "passed": true
+}
