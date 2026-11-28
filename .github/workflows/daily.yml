@@ -68,6 +68,20 @@ jobs:
             git push
           fi
 
+      # 推送放在提交之后：账本先落库，推送挂了也不影响数据。
+      # continue-on-error：微信通道抽风（限流/欠费/密钥过期）不能拖垮整条流水线，
+      # 页面照常发布，人第二天打开网页也能看到。
+      - name: 推送到微信
+        continue-on-error: true
+        env:
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+          SERVERCHAN_SENDKEY: ${{ secrets.SERVERCHAN_SENDKEY }}
+          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
+          WECOM_CORP_ID: ${{ secrets.WECOM_CORP_ID }}
+          WECOM_AGENT_ID: ${{ secrets.WECOM_AGENT_ID }}
+          WECOM_SECRET: ${{ secrets.WECOM_SECRET }}
+        run: python notify.py
+
       - name: 配置 Pages
         uses: actions/configure-pages@v5
 

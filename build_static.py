@@ -141,6 +141,19 @@ def main() -> int:
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(html)
 
+    # 微信推送用的快照。notify.py 是独立进程，让它直接读这份，别重抓一遍行情。
+    _v = views["paper"]
+    snap_path = os.path.join(ROOT, "output", "notify.json")
+    os.makedirs(os.path.dirname(snap_path), exist_ok=True)
+    with open(snap_path, "w", encoding="utf-8") as f:
+        json.dump({"asof": _v.get("asof"), "regime": _v.get("regime"),
+                   "account": _v.get("account"), "positions": _v.get("paper_positions"),
+                   "sells": _v.get("sells"), "buys": _v.get("buys"),
+                   "watch": _v.get("watch"), "target_n": _v.get("target_n"),
+                   "universe": _v.get("universe"), "max_price": _v.get("max_price"),
+                   "stats": _v.get("stats"), "built_at": payload["built_at"]},
+                  f, ensure_ascii=False, default=str)
+
     size_kb = os.path.getsize(out_path) / 1024
     print(f"[3/3] 已生成 {os.path.relpath(out_path, ROOT)}  {size_kb:.0f} KB", flush=True)
     print(f"      数据日 {payload['asof']} · 候选 {len(views['paper']['picks'])} 只 · "

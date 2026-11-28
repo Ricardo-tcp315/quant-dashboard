@@ -1,0 +1,288 @@
+"""把「今天照着做」推送到微信。
+
+为什么单独一个脚本：GitHub Actions 跑完 build_static 就没人看了，页面沉在
+Pages 里要靠自己想起来点开。微信是每天必看的，推送才算真正闭环。
+
+通道（配了哪个走哪个，可以同时配多个，按下面的优先级全部发一遍）：
+  PUSHPLUS_TOKEN        https://www.pushplus.plus   微信扫码 30 秒拿 token，免费 200 条/天  ← 推荐
+  SERVERCHAN_SENDKEY    https://sct.ftqq.com        微信服务号，免费 5 条/天
+  WECOM_WEBHOOK         企业微信群机器人 webhook
+  WECOM_CORP_ID + WECOM_AGENT_ID + WECOM_SECRET   企业微信应用消息（可推到个人微信）
+
+用法：
+  python notify.py --dry            # 只打印将要发送的内容，不联网
+  python notify.py                  # 按环境变量选通道发送
+  python notify.py --channel pushplus
+
+设计原则：
+- 推送失败绝不阻断主流程（workflow 里 continue-on-error），页面该发布还发布。
+- 正文只放能直接执行的东西：卖什么、买什么、拿着什么、止损多少。
+- 价格一律用不复权真实价，和券商 App 显示的一致。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+
+import requests
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, ROOT)
+os.chdir(ROOT)
+
+SITE = "https://ricardo-tcp315.github.io/quant-dashboard/"
+TIMEOUT = 12
+
+
+# ---------------------------------------------------------------- 取数
+def load_view() -> dict:
+    """优先读 build_static 落盘的 notify.json。
+
+    notify.py 在 CI 里是独立进程，直接调 app.build_view 会重新抓一遍行情
+    （1 分钟起，还可能被接口限流）。build_static 刚算完，落一份快照最省事。
+    """
+    path = os.path.join(ROOT, "output", "notify.json")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    # 本地手工跑时没有快照，回退到实时计算
+    import app as A
+    A.ensure_loaded()
+    if A.S.get("error"):
+        raise RuntimeError(f"数据加载失败：{A.S['error']}")
+    return _from_view(A._clean(A.build_view("paper")))
+
+
+def _from_view(v: dict) -> dict:
+    return {
+        "asof": v.get("asof"),
+        "regime": v.get("regime") or {},
+        "account": v.get("account") or {},
+        "positions": v.get("paper_positions") or [],
+        "sells": v.get("sells") or [],
+        "buys": v.get("buys") or [],
+        "watch": v.get("watch") or [],
+        "target_n": v.get("target_n"),
+        "universe": v.get("universe"),
+        "max_price": v.get("max_price"),
+        "stats": v.get("stats") or {},
+        "built_at": v.get("loaded_at"),
+    }
+
+
+# ---------------------------------------------------------------- 排版
+def _num(x, nd=2, dash="—"):
+    if x is None or x == "":
+        return dash
+    try:
+        return f"{float(x):,.{nd}f}"
+    except (TypeError, ValueError):
+        return dash
+
+
+def _pct(x, nd=1):
+    if x is None:
+        return "—"
+    try:
+        return f"{float(x):+.{nd}f}%"
+    except (TypeError, ValueError):
+        return "—"
+
+
+def compose(v: dict) -> tuple[str, str]:
+    """返回 (标题, markdown 正文)。标题要短，微信通知栏才不被截断。"""
+    asof = str(v.get("asof") or "")[:10]
+    regime = v.get("regime") or {}
+    acc = v.get("account") or {}
+    pos = v.get("positions") or []
+    sells = [s for s in (v.get("sells") or []) if s.get("action") not in (None, "", "持有")]
+    buys = v.get("buys") or []
+
+    total = acc.get("total")
+    # summary() 的 total_ret 是小数（-0.0206），这里统一换成百分数再格式化
+    ret = acc.get("total_ret")
+    try:
+        ret = float(ret) * 100 if ret is not None else None
+    except (TypeError, ValueError):
+        ret = None
+    if ret is None and acc.get("initial"):
+        try:
+            ret = (float(total) / float(acc["initial"]) - 1) * 100
+        except (TypeError, ValueError, ZeroDivisionError):
+            ret = None
+
+    # 标题：日期 + 动作数，一眼知道今天要不要点开
+    if sells or buys:
+        title = f"{asof[5:]} 今日 {len(sells)} 卖 {len(buys)} 买"
+    else:
+        title = f"{asof[5:]} 今天不用动"
+
+    L: list[str] = []
+    rg = regime.get("regime") or "—"
+    L.append(f"**{asof}** · 沪深300 **{rg}** · 目标仓位 {int(round(float(regime.get('factor') or 0) * 100))}%")
+    L.append("")
+    L.append(f"账户 **¥{_num(total)}**（{_pct(ret)}）｜持仓 {len(pos)} 只"
+             + (f"｜现金 ¥{_num(acc.get('cash'))}" if acc.get("cash") is not None else ""))
+    L.append("")
+
+    if not sells and not buys:
+        L.append("### 今天不用动")
+        L.append("没有触发止损/到期/换股，也没有新的建仓名额。看一眼止损价，别手痒。")
+    else:
+        L.append("### 卖出（先做，再谈买）")
+        if not sells:
+            L.append("无")
+        for s in sells:
+            L.append(f"- **{s.get('name','')} {s.get('code','')}** {s.get('action','')} "
+                     f"{s.get('shares','')} 股 ≈ ¥{_num(s.get('price'))}｜{s.get('reason','')}"
+                     + (f"｜盈亏 {_pct(s.get('ret'))}" if s.get("ret") is not None else ""))
+        L.append("")
+        L.append("### 买入（开盘 15 分钟内，别追高）")
+        if not buys:
+            L.append("无")
+        for b in buys:
+            L.append(f"- **{b.get('name','')} {b.get('code','')}** {b.get('shares','')} 股 "
+                     f"≤ ¥{_num(b.get('buy_max') or b.get('price'))}"
+                     f"（约 ¥{_num(b.get('amount'), 0)}）"
+                     f"｜止损 {_num(b.get('stop'))}"
+                     f"｜计划持 {b.get('days','—')} 天")
+
+    if pos:
+        L.append("")
+        L.append("### 拿着")
+        sell_codes = {s.get("code") for s in sells}
+        for p in pos:
+            tail = "　⬅ 今天卖掉" if p.get("code") in sell_codes else ""
+            L.append(f"- **{p.get('name','')} {p.get('code','')}** {p.get('shares','')} 股 "
+                     f"成本 {_num(p.get('cost'), 3)} 现价 {_num(p.get('price'), 3)} "
+                     f"{_pct(p.get('ret'))}｜止损 {_num(p.get('stop'))}{tail}")
+
+    watch = v.get("watch") or []
+    if watch:
+        L.append("")
+        L.append("### 观察池（没买，先看着）")
+        seen = {p.get("code") for p in pos} | {b.get("code") for b in buys}
+        for w in watch[:5]:
+            if w.get("code") in seen:
+                continue
+            L.append(f"- {w.get('name','')} {w.get('code','')} ¥{_num(w.get('price'))}"
+                     f"｜20日涨概率 {w.get('p20') if w.get('p20') is not None else '—'}%")
+
+    tn = v.get("target_n")
+    if tn is not None:
+        L.append("")
+        L.append(f"目标持仓 {tn} 只（本金 ¥{_num(acc.get('initial'), 0)}，单只上限 35%）")
+
+    L.append("")
+    L.append(f"[完整页面]({SITE})")
+    L.append("")
+    L.append("*价格为上一交易日收盘价，非实时；1 万本金单笔手续费占比高，别频繁换股。"
+             "个人研究记录，不构成投资建议。*")
+
+    return title, "\n".join(L)
+
+
+# ---------------------------------------------------------------- 通道
+def send_pushplus(token: str, title: str, body: str) -> str:
+    r = requests.post("https://www.pushplus.plus/send",
+                      json={"token": token, "title": title, "content": body, "template": "markdown"},
+                      timeout=TIMEOUT)
+    j = r.json()
+    if j.get("code") != 200:
+        raise RuntimeError(f"pushplus: {j.get('code')} {j.get('msg')}")
+    return f"pushplus ok ({j.get('data')})"
+
+
+def send_serverchan(key: str, title: str, body: str) -> str:
+    url = (f"https://{key.split('T')[0]}.push.ft07.com/send/{key}.send"
+           if key.startswith("sctp") else f"https://sctapi.ftqq.com/{key}.send")
+    r = requests.post(url, data={"title": title, "desp": body}, timeout=TIMEOUT)
+    j = r.json()
+    if j.get("code") not in (0, 200):
+        raise RuntimeError(f"serverchan: {j.get('code')} {j.get('message') or j.get('msg')}")
+    return "serverchan ok"
+
+
+def send_wecom_bot(hook: str, title: str, body: str) -> str:
+    # 企业微信 markdown 单条上限 4096 字节，超了直接 400，先截断并提示
+    text = f"**{title}**\n{body}"
+    if len(text.encode()) > 4000:
+        text = text.encode()[:3900].decode(errors="ignore") + "\n…（超长已截断，看网页版）"
+    r = requests.post(hook, json={"msgtype": "markdown", "markdown": {"content": text}},
+                      timeout=TIMEOUT)
+    j = r.json()
+    if j.get("errcode") != 0:
+        raise RuntimeError(f"wecom bot: {j.get('errcode')} {j.get('errmsg')}")
+    return "wecom bot ok"
+
+
+def send_wecom_app(corp: str, agent: str, secret: str, title: str, body: str) -> str:
+    tok = requests.get("https://qyapi.weixin.qq.com/cgi-bin/gettoken",
+                       params={"corpid": corp, "corpsecret": secret},
+                       timeout=TIMEOUT).json()
+    if tok.get("errcode") != 0:
+        raise RuntimeError(f"wecom token: {tok}")
+    r = requests.post("https://qyapi.weixin.qq.com/cgi-bin/message/send",
+                      params={"access_token": tok["access_token"]},
+                      json={"touser": "@all", "msgtype": "markdown", "agentid": int(agent),
+                            "markdown": {"content": f"**{title}**\n{body}"}},
+                      timeout=TIMEOUT).json()
+    if r.get("errcode") != 0:
+        raise RuntimeError(f"wecom app: {r}")
+    return "wecom app ok"
+
+
+def dispatch(title: str, body: str, only: str | None = None) -> list[str]:
+    """按环境变量挑通道逐个发。某个通道挂了不影响别的，也不影响 workflow。"""
+    env = os.getenv
+    jobs = [
+        ("pushplus", send_pushplus, (env("PUSHPLUS_TOKEN"),)),
+        ("serverchan", send_serverchan, (env("SERVERCHAN_SENDKEY"),)),
+        ("wecom_bot", send_wecom_bot, (env("WECOM_WEBHOOK"),)),
+        ("wecom_app", send_wecom_app,
+         (env("WECOM_CORP_ID"), env("WECOM_AGENT_ID"), env("WECOM_SECRET"))),
+    ]
+    if only:
+        jobs = [j for j in jobs if j[0] == only]
+    jobs = [j for j in jobs if all(j[2])]
+
+    if not jobs:
+        hint = (f"通道 {only} 缺少环境变量" if only
+                else "未配置任何推送通道（缺 PUSHPLUS_TOKEN / SERVERCHAN_SENDKEY / WECOM_WEBHOOK），跳过")
+        return [hint]
+
+    out = []
+    for name, fn, argv in jobs:
+        try:
+            out.append(f"{name}: {fn(*argv, title, body)}")
+        except Exception as e:  # noqa: BLE001
+            out.append(f"{name}: 失败 {type(e).__name__}: {e}")
+    return out
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dry", action="store_true", help="只打印，不发送")
+    ap.add_argument("--channel", default=None,
+                    help="pushplus / serverchan / wecom_bot / wecom_app，默认全部已配置的通道")
+    args = ap.parse_args()
+
+    v = load_view()
+    title, body = compose(v)
+
+    if args.dry:
+        print(f"标题：{title}\n{'-' * 60}")
+        print(body)
+        print("-" * 60)
+        print(f"正文 {len(body)} 字符 / {len(body.encode())} 字节")
+        return 0
+
+    for line in dispatch(title, body, args.channel):
+        print(line, flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
