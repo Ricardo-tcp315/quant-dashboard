@@ -16,7 +16,8 @@ import numpy as np
 import pandas as pd
 
 from .plan import market_regime
-from .strategy import latest_features, prob_up, risk_level, score_frame
+from .strategy import (latest_features, prob_up, risk_level, score_frame,
+                       select_pool)
 
 NEED = ["mom20", "mom60", "vol20", "vol_ratio", "dd60", "trend"]
 
@@ -90,10 +91,10 @@ def snapshot(prepared: dict, idx_df: pd.DataFrame, cfg: dict, asof=None,
     feat = pd.DataFrame(rows).T.astype(float)
     feat["stale_days"] = pd.Series(stale)
 
-    # point-in-time 流动性选池：只用截至 asof 的 20 日均成交额
-    liq = feat["amount_ma20"].dropna().sort_values(ascending=False)
-    pool = liq.head(int(cfg["universe"]["prefilter_top_n"])).index.tolist()
-    feat = feat.loc[pool].copy()
+    # point-in-time 选池：价格上限（可选）+ 截至 asof 的 20 日均成交额前 N
+    feat = select_pool(feat, cfg).copy()
+    if len(feat) == 0:
+        return {"asof": str(asof), "rows": pd.DataFrame(), "regime": {}, "trade_dates": []}
 
     feat["score"] = score_frame(feat, cfg["strategy"]["weights"])
 
