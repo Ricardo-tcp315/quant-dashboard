@@ -33,6 +33,8 @@ def _inline_json(obj) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="site", help="输出目录")
+    ap.add_argument("--no-replay", action="store_true",
+                    help="沿用已有账本，不重算（默认会重算到最新数据日）")
     args = ap.parse_args()
 
     print("[1/3] 加载行情与财报 ...", flush=True)
@@ -43,12 +45,29 @@ def main() -> int:
 
     print(f"      数据日 {A.S['snap']['asof']}", flush=True)
 
-    # 账本缺失时先做一次全量回放，否则页面上没有净值曲线
-    if not A.paper_state():
-        print("[2/3] 账本为空，执行首次全量回放（约 20 秒）...", flush=True)
-        A.run_replay()
+    # 账本必须和最新数据日一致。以前是「有账本就只读」，结果页面会永远停在
+    # 第一次生成那天，看起来像系统坏了；而且 paper.py 的增量账本与回放账本
+    # 是两套格式（state.json vs ledger.json），交叉写入会直接 KeyError。
+    # 现在统一成：每次按历史重算到最新交易日，单一数据源，可复现。
+    asof = str(A.S["snap"]["asof"])[:10]
+    st = A.paper_state()
+    last = None
+    nav_csv = os.path.join(ROOT, "data", "paper", "nav.csv")
+    if st and os.path.exists(nav_csv):
+        try:
+            import pandas as _pd
+            _n = _pd.read_csv(nav_csv, usecols=["date"])
+            last = str(_n["date"].iloc[-1])[:10] if len(_n) else None
+        except Exception:
+            last = None
+
+    if args.no_replay and st:
+        print(f"[2/3] 沿用已有账本（最后净值日 {last}，数据日 {asof}）", flush=True)
+    elif last == asof:
+        print(f"[2/3] 账本已是最新（{last}），跳过重算", flush=True)
     else:
-        print("[2/3] 账本已存在，直接读取", flush=True)
+        print(f"[2/3] 账本 {last or '空'} → 重算到 {asof} ...", flush=True)
+        A.run_replay()
 
     print("      渲染两个视角 ...", flush=True)
     views = {}
