@@ -76,6 +76,20 @@ button.primary:hover{background:#21477f}
 .statbar div:last-child{border-right:none}
 .statbar b{display:block;font-size:14px;font-weight:650}
 .statbar span{font-size:10.5px;color:var(--sub)}
+/* 照做清单 */
+.doit{border-color:#2b4a7a;background:linear-gradient(180deg,rgba(76,141,255,.05),transparent 70%)}
+.doit-row{display:flex;align-items:center;gap:12px;padding:11px 18px;border-top:1px solid var(--line)}
+.doit-row:first-child{border-top:none}
+.doit-no{width:25px;height:25px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+  font-size:12.5px;font-weight:700;flex:0 0 auto}
+.doit-no.sell{background:rgba(46,160,67,.18);color:#3fb950}
+.doit-no.buy{background:rgba(240,82,77,.18);color:#f0524d}
+.doit-no.none{background:rgba(120,130,150,.16);color:var(--sub)}
+.doit-body{flex:1;min-width:0}
+.doit-act{font-size:15.5px;font-weight:650;letter-spacing:.2px}
+.doit-act .cd{font-size:11px;margin-left:5px}
+.doit-meta{font-size:11.5px;color:var(--sub);margin-top:3px;line-height:1.55}
+.doit-amt{font-size:13.5px;font-weight:650;white-space:nowrap}
 
 /* 净值 */
 .chart{position:relative;padding:8px 6px 0}
@@ -142,6 +156,12 @@ body.static #btnSave{display:none}
     <div class="kpi"><div class="kv num" id="k-mdd">--</div><div class="kl">最大回撤</div></div>
     <div class="kpi"><div class="kv num" id="k-win">--</div><div class="kl">平仓胜率</div></div>
     <div class="kpi"><div class="kv num" id="k-pos">--</div><div class="kl">持仓只数 ｜ 可用现金</div></div>
+  </div>
+
+  <!-- 照做清单：把下面的表格压成几句话，打开就能执行 -->
+  <div class="card doit">
+    <h2>今天照着做 <span class="tag" id="doit-tag">--</span></h2>
+    <div id="doit-list"></div>
   </div>
 
   <div class="grid">
@@ -304,9 +324,28 @@ function render(v){
       <div class="why">持有计划 ${b.days} 个交易日 · 评分 ${fmt(b.score,2)}</div>
     </div>`).join('') : `<div class="empty">无买入信号${curN>=tgtN?'：已持有 '+curN+' 只，达到当前大盘下的目标持仓数':'：现金不足或无可买标的'}</div>`;
 
+  // 照做清单：只留「今天动手做什么」，其余表格是解释用的
+  const act = [];
+  sells.forEach(s => act.push({k:'sell',
+    t:`卖出 ${s.name}<span class="cd">${s.code}</span>`,
+    m:`${s.shares} 股 · 现价 ${fmt(s.price,2)} · ${s.reason}`,
+    a:`${sign(s.ret)}%`, ac:pctc(s.ret)}));
+  buys.forEach(b => act.push({k:'buy',
+    t:`买入 ${b.name}<span class="cd">${b.code}</span>`,
+    m:`${b.shares} 股 · 限价 ≤ ${fmt(b.buy_max,2)} · 止损 ${fmt(b.stop,2)} · 计划持有 ${b.days} 日`,
+    a:'约 ¥' + fmt(b.amount), ac:'up'}));
+  $('#doit-tag').textContent = act.length ? act.length + ' 条' : '无需操作';
+  $('#doit-list').innerHTML = act.length
+    ? act.map((r,i)=>`<div class="doit-row"><div class="doit-no ${r.k}">${i+1}</div>
+        <div class="doit-body"><div class="doit-act">${r.t}</div><div class="doit-meta">${r.m}</div></div>
+        <div class="doit-amt ${r.ac}">${r.a}</div></div>`).join('')
+    : `<div class="doit-row"><div class="doit-no none">✓</div>
+        <div class="doit-body"><div class="doit-act">今天不用动</div>
+        <div class="doit-meta">持仓数与目标一致，没有到期的、也没有触发止损的。明天收盘后再看。</div></div></div>`;
+
   // 候选
-  $('#pick-tag').textContent = (v.universe||0) + ' 只候选 · 取前 ' + (v.top_k||8);
-  $('#pick-body').innerHTML = (v.picks||[]).map((p,i)=>`
+  $('#pick-tag').textContent = (v.universe||0) + ' 只候选 · 观察前 5';
+  $('#pick-body').innerHTML = (v.picks||[]).slice(0,5).map((p,i)=>`
     <tr><td class="muted num">${i+1}</td><td>${p.name}<div class="cd muted" style="font-size:10.5px">${p.code}</div></td>
     <td class="r num">${fmt(p.price,2)}</td><td class="r num">${fmt(p.score,2)}</td>
     <td><span class="pill ${p.risk}">${p.risk}</span></td>
