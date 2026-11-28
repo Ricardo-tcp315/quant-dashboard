@@ -155,6 +155,28 @@ def prob_up(df: pd.DataFrame, horizons, min_sample: int = 20) -> dict:
     return res
 
 
+def select_pool(feat: pd.DataFrame, cfg: dict) -> pd.DataFrame:
+    """point-in-time 选池：先按价格上限过滤，再取成交额前 N。
+
+    价格必须用**不复权价**（raw_close）。后复权价把历年分红再投资算了进去，
+    工商银行的 hfq 收盘可能是真实价的十倍以上，拿它筛「10 元以下」
+    会筛出一堆真实价格三四十元的股票，等于没筛。
+
+    过滤用的是 T 日收盘价，T+1 才成交，不构成未来函数。
+    """
+    uni = cfg.get("universe", {}) or {}
+    d = feat
+    cap = float(uni.get("max_price") or 0)
+    if cap > 0:
+        col = "raw_close" if "raw_close" in d.columns else "close"
+        if col in d.columns:
+            d = d[d[col].notna() & (d[col] <= cap)]
+    if len(d) == 0:
+        return d
+    liq = d["amount_ma20"].dropna().sort_values(ascending=False)
+    return d.loc[liq.head(int(uni["prefilter_top_n"])).index]
+
+
 def prepare(df: pd.DataFrame, raw_df: pd.DataFrame | None = None,
             panel_code: pd.DataFrame | None = None) -> pd.DataFrame:
     """统一的特征准备：技术因子 + 财务/估值因子。实盘与回测共用，保证口径一致。"""
