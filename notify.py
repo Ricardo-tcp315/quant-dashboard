@@ -202,7 +202,12 @@ def send_pushplus(token: str, title: str, body: str) -> str:
                       timeout=TIMEOUT)
     j = r.json()
     if j.get("code") != 200:
-        raise RuntimeError(f"pushplus: {j.get('code')} {j.get('msg')}")
+        c = j.get("code")
+        # 这几个码是 pushplus 最常见的坑，直接把「怎么修」写进日志，省得去翻文档
+        extra = {905: "账户未实名认证 → 去 https://verify.pushplus.plus 实名",
+                 903: "token 无效或已过期 → 重新复制",
+                 900: "token 为空"}.get(c, "")
+        raise RuntimeError(f"pushplus {c}: {j.get('msg')}" + (f"｜{extra}" if extra else ""))
     return f"pushplus ok ({j.get('data')})"
 
 
