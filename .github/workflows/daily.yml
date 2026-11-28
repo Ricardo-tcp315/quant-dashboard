@@ -1,10 +1,13 @@
-name: 每日更新（抓数据 → 算信号 → 发布页面）
+name: 每日更新（抓数据 → 算信号 → 推送微信 → 发布页面）
 
 on:
   schedule:
-    # 北京时间 15:30（UTC 07:30），周一到周五。A股 15:00 收盘，留 30 分钟等数据落库。
-    # 注意：GitHub 的定时任务不保证准点，通常延迟几分钟到半小时，属正常。
-    - cron: "30 7 * * 1-5"
+    # GitHub 的定时任务不保证准点，通常延迟 5~30 分钟，所以都留了缓冲。
+    # 收盘后：北京时间 15:35（UTC 07:35），A股 15:00 收盘，等数据落库。
+    - cron: "35 7 * * 1-5"
+    # 开盘前：北京时间 08:55（UTC 00:55）。只在当天有买卖动作时才推，没动作不打扰。
+    # 这个 job 不抓数据、不重算账本，直接读昨天收盘落的 output/notify.json，30 秒跑完。
+    - cron: "55 0 * * 1-5"
   workflow_dispatch: {}          # 手动触发，用于首次测试或补跑
 
 permissions:
@@ -13,11 +16,13 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
+  group: ${{ github.workflow }}-${{ github.event.schedule || 'manual' }}
   cancel-in-progress: false
 
 jobs:
   run:
+    # 收盘后那次（以及手动触发）走全量：抓数据 → 重算账本 → 推微信 → 发页面
+    if: github.event.schedule != '55 0 * * 1-5'
     runs-on: ubuntu-latest
     # 首次没有缓存时要抓 289 只股票 × 4.6 年日线 + 23 个季度财报，给足时间
     timeout-minutes: 60
@@ -50,25 +55,12 @@ jobs:
 
       # 不再调用 paper.py：它维护的是另一套增量账本（ledger.json），
       # 与回放账本（state.json）格式不同，交叉写入会 KeyError。
-      # 现在由 build_static 每次按历史重算到最新交易日，单一数据源、可复现，
-      # 也省掉了 paper.py 里那次 20 分钟的全量抓取。
+      # 现在由 build_static 每次按历史重算到最新交易日，单一数据源、可复现。
       - name: 生成静态页面（含重算账本）
         run: python build_static.py --out site
 
-      - name: 提交账本
-        run: |
-          git config user.name  "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -A data
-          [ -f portfolio.json ] && git add portfolio.json || true
-          if git diff --staged --quiet; then
-            echo "账本无变化，跳过提交"
-          else
-            git commit -m "chore: 账本 $(date -u +%Y-%m-%d)"
-            git push
-          fi
-
-      # 推送放在提交之后：账本先落库，推送挂了也不影响数据。
+      # 推送放在提交之前也行，这里放前面是为了账本一旦推上去、
+      # 推送立刻跟上，不让「已成交但没通知」拖到第二天。
       # continue-on-error：微信通道抽风（限流/欠费/密钥过期）不能拖垮整条流水线，
       # 页面照常发布，人第二天打开网页也能看到。
       - name: 推送到微信
@@ -82,6 +74,21 @@ jobs:
           WECOM_SECRET: ${{ secrets.WECOM_SECRET }}
         run: python notify.py
 
+      - name: 提交账本
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A data
+          # 盘前 job 要读这份快照（它不抓数据），必须一起提交
+          [ -f output/notify.json ] && git add output/notify.json || true
+          [ -f portfolio.json ] && git add portfolio.json || true
+          if git diff --staged --quiet; then
+            echo "账本无变化，跳过提交"
+          else
+            git commit -m "chore: 账本 $(date -u +%Y-%m-%d)"
+            git push
+          fi
+
       - name: 配置 Pages
         uses: actions/configure-pages@v5
 
@@ -93,3 +100,33 @@ jobs:
       - name: 部署到 GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+  # ---------------------------------------------------------------- 开盘前提醒
+  preopen:
+    if: github.event.schedule == '55 0 * * 1-5'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 安装最小依赖
+        run: pip install requests
+
+      # 不抓行情、不重算：直接读昨天 15:35 落下的 output/notify.json。
+      # --if-action 保证「今天不用动」的日子不会拿一条空消息吵你。
+      - name: 开盘前提醒（仅在有买卖动作时）
+        continue-on-error: true
+        env:
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+          SERVERCHAN_SENDKEY: ${{ secrets.SERVERCHAN_SENDKEY }}
+          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
+          WECOM_CORP_ID: ${{ secrets.WECOM_CORP_ID }}
+          WECOM_AGENT_ID: ${{ secrets.WECOM_AGENT_ID }}
+          WECOM_SECRET: ${{ secrets.WECOM_SECRET }}
+        run: python notify.py --preopen --if-action

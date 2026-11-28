@@ -25,6 +25,7 @@ import argparse
 import json
 import os
 import sys
+import time
 
 import requests
 
@@ -91,8 +92,11 @@ def _pct(x, nd=1):
         return "—"
 
 
-def compose(v: dict) -> tuple[str, str]:
-    """返回 (标题, markdown 正文)。标题要短，微信通知栏才不被截断。"""
+def compose(v: dict, preopen: bool = False) -> tuple[str, str]:
+    """返回 (标题, markdown 正文)。标题要短，微信通知栏才不被截断。
+
+    preopen=True 用于开盘前那次提醒：正文一样，但要说清「今天开盘执行」。
+    """
     asof = str(v.get("asof") or "")[:10]
     regime = v.get("regime") or {}
     acc = v.get("account") or {}
@@ -118,8 +122,13 @@ def compose(v: dict) -> tuple[str, str]:
         title = f"{asof[5:]} 今日 {len(sells)} 卖 {len(buys)} 买"
     else:
         title = f"{asof[5:]} 今天不用动"
+    if preopen:
+        title = "开盘前 · " + title
 
     L: list[str] = []
+    if preopen and (sells or buys):
+        L.append("**今天 9:30 开盘照这条做**，别等午后")
+        L.append("")
     rg = regime.get("regime") or "—"
     L.append(f"**{asof}** · 沪深300 **{rg}** · 目标仓位 {int(round(float(regime.get('factor') or 0) * 100))}%")
     L.append("")
@@ -153,11 +162,13 @@ def compose(v: dict) -> tuple[str, str]:
         L.append("")
         L.append("### 拿着")
         sell_codes = {s.get("code") for s in sells}
-        for p in pos:
-            tail = "　⬅ 今天卖掉" if p.get("code") in sell_codes else ""
+        held = [p for p in pos if p.get("code") not in sell_codes]
+        if not held:
+            L.append("（其余持仓今天全部卖出，见上）")
+        for p in held:
             L.append(f"- **{p.get('name','')} {p.get('code','')}** {p.get('shares','')} 股 "
                      f"成本 {_num(p.get('cost'), 3)} 现价 {_num(p.get('price'), 3)} "
-                     f"{_pct(p.get('ret'))}｜止损 {_num(p.get('stop'))}{tail}")
+                     f"{_pct(p.get('ret'))}｜止损 {_num(p.get('stop'))}")
 
     watch = v.get("watch") or []
     if watch:
@@ -255,10 +266,19 @@ def dispatch(title: str, body: str, only: str | None = None) -> list[str]:
 
     out = []
     for name, fn, argv in jobs:
-        try:
-            out.append(f"{name}: {fn(*argv, title, body)}")
-        except Exception as e:  # noqa: BLE001
-            out.append(f"{name}: 失败 {type(e).__name__}: {e}")
+        # 微信侧偶发 500 / 连接重置，重试 3 次基本能过；仍失败才算真失败。
+        last = None
+        for attempt in range(3):
+            try:
+                out.append(f"{name}: {fn(*argv, title, body)}")
+                last = None
+                break
+            except Exception as e:  # noqa: BLE001
+                last = e
+                if attempt < 2:
+                    time.sleep(3 * (attempt + 1))
+        if last is not None:
+            out.append(f"{name}: 失败 {type(last).__name__}: {last}")
     return out
 
 
@@ -267,10 +287,37 @@ def main() -> int:
     ap.add_argument("--dry", action="store_true", help="只打印，不发送")
     ap.add_argument("--channel", default=None,
                     help="pushplus / serverchan / wecom_bot / wecom_app，默认全部已配置的通道")
+    ap.add_argument("--if-action", action="store_true",
+                    help="只在当天有买卖动作时才推（盘前提醒用，避免天天骚扰）")
+    ap.add_argument("--preopen", action="store_true", help="开盘前提醒版（标题和首行不同）")
     args = ap.parse_args()
 
-    v = load_view()
-    title, body = compose(v)
+    try:
+        v = load_view()
+    except Exception as e:  # noqa: BLE001
+        # 取数失败不该让 workflow 变红，页面那边已经会报错；这里只留一行日志
+        print(f"[跳过] 取数失败：{type(e).__name__}: {e}")
+        return 0
+
+    sells = [s for s in (v.get("sells") or []) if s.get("action") not in (None, "", "持有")]
+    buys = v.get("buys") or []
+    if args.if_action:
+        # 盘前那次没有重算，读的是昨天收盘落的快照。若上个交易日一直没跑成功，
+        # 快照会烂在几天前，这时候推出去就是误导 —— 宁可不推。
+        try:
+            from datetime import date, datetime
+            d = datetime.fromisoformat(str(v.get("asof"))[:10]).date()
+            gap = (date.today() - d).days
+            if gap > 6:
+                print(f"[跳过] 快照停在 {d}（{gap} 天前），数据没更新，不推")
+                return 0
+        except (TypeError, ValueError):
+            pass
+        if not sells and not buys:
+            print(f"[跳过] 数据日 {v.get('asof')} 无买卖动作，不打扰")
+            return 0
+
+    title, body = compose(v, preopen=args.preopen)
 
     if args.dry:
         print(f"标题：{title}\n{'-' * 60}")
