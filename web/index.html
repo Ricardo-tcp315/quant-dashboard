@@ -76,6 +76,7 @@ button.primary:hover{background:#21477f}
 .statbar div:last-child{border-right:none}
 .statbar b{display:block;font-size:14px;font-weight:650}
 .statbar span{font-size:10.5px;color:var(--sub)}
+.badge-h{color:#7cc4ff;border:1px solid rgba(124,196,255,.35);border-radius:4px;padding:0 4px}
 /* 照做清单 */
 .doit{border-color:#2b4a7a;background:linear-gradient(180deg,rgba(76,141,255,.05),transparent 70%)}
 .doit-row{display:flex;align-items:center;gap:12px;padding:11px 18px;border-top:1px solid var(--line)}
@@ -293,11 +294,14 @@ function render(v){
 
   // 仓位状态：让"无信号"有解释，而不是看起来像坏了
   const rgf = (v.regime && v.regime.factor) || 0;
-  const tgtN = Math.max(1, Math.round((v.top_k||8) * rgf));
+  const tgtN = (v.target_n != null) ? v.target_n : Math.max(1, Math.round((v.top_k||8) * rgf));
   const curN = (a.position_n||0);
+  // 目标数被资金砍掉时要说出来，否则用户以为自己漏买了
+  const capNote = (v.want_n && v.afford_n != null && v.want_n > v.afford_n && v.afford_n > 0)
+    ? ` · 资金够 ${v.afford_n} 只` : '';
   $('#statbar').innerHTML = `
     <div><b class="num">${Math.round(rgf*100)}%</b><span>目标仓位</span></div>
-    <div><b class="num">${tgtN}</b><span>目标持仓</span></div>
+    <div><b class="num">${tgtN}</b><span>目标持仓${capNote}</span></div>
     <div><b class="num">${curN}</b><span>当前持仓</span></div>
     <div><b class="num">${Math.round((a.exposure||0)*100)}%</b><span>实际仓位</span></div>`;
 
@@ -344,9 +348,14 @@ function render(v){
         <div class="doit-meta">持仓数与目标一致，没有到期的、也没有触发止损的。明天收盘后再看。</div></div></div>`;
 
   // 候选
-  $('#pick-tag').textContent = (v.universe||0) + ' 只候选 · 观察前 5';
-  $('#pick-body').innerHTML = (v.picks||[]).slice(0,5).map((p,i)=>`
-    <tr><td class="muted num">${i+1}</td><td>${p.name}<div class="cd muted" style="font-size:10.5px">${p.code}</div></td>
+  const watch = (v.watch && v.watch.length) ? v.watch : (v.picks||[]);
+  const _hold = new Set((v.paper_positions||[]).map(x=>x.code));
+  var _cap = v.max_price || 0;
+  $('#pick-tag').textContent = (_cap > 0 ? '≤' + _cap + '元专池 · ' : '')
+    + (v.universe||0) + ' 只候选 · 观察前 ' + watch.length;
+  $('#pick-body').innerHTML = watch.map((p,i)=>`
+    <tr${p.afford===false?' style="opacity:.5"':''}><td class="muted num">${i+1}</td>
+    <td>${p.name}${_hold.has(p.code)?'<span class="badge-h" style="font-size:10px;margin-left:5px">已持有</span>':''}${p.afford===false?'<span class="muted" style="font-size:10px;margin-left:5px">资金不足</span>':''}<div class="cd muted" style="font-size:10.5px">${p.code}</div></td>
     <td class="r num">${fmt(p.price,2)}</td><td class="r num">${fmt(p.score,2)}</td>
     <td><span class="pill ${p.risk}">${p.risk}</span></td>
     <td class="r num ${pctc(p.p20)}">${p.p20==null?'--':p.p20+'%'}</td></tr>`).join('');
