@@ -170,6 +170,9 @@ def build_view(mode: str = "paper") -> dict:
 
     top_k = int(cfg["strategy"]["top_k"])
     picks = recs.head(top_k)
+    # 观察池比交易池宽：展示用，不参与下单。小资金时"买得起"的那几只
+    # 往往排在评分 10 名以后，只显示前 5 会让人误以为没得选。
+    watch = recs.head(max(top_k, 12))
 
     # ---- 模拟盘 ----
     ps = paper_state()
@@ -211,7 +214,8 @@ def build_view(mode: str = "paper") -> dict:
     tr_path = os.path.join(ROOT, "data", "paper", "trades.csv")
     trades = []
     if os.path.exists(tr_path):
-        t = pd.read_csv(tr_path).tail(120).iloc[::-1]
+        # code 必须按字符串读，否则 000001 会被推断成整数 1，流水里显示成"1"
+        t = pd.read_csv(tr_path, dtype={"code": str}).tail(120).iloc[::-1]
         trades = t.where(pd.notna(t), None).to_dict("records")
         for r in trades:
             for k in ("price", "amount", "pnl", "ret", "stop"):
@@ -220,6 +224,17 @@ def build_view(mode: str = "paper") -> dict:
 
     def pct(v):
         return None if v is None or pd.isna(v) else round(float(v) * 100, 1)
+
+    # 目标持仓数：top_k×仓位系数只是"想要几只"，还得受整手买得起约束。
+    # 1 万本金、70% 仓位时 want=6，但单只预算只有 1,149 元，连一手平安银行都买不到，
+    # 页面若照喊 6 只，人会以为自己漏买了 5 只——必须显示真实能买的数量。
+    # 口径要和 plan.buy_decisions 一致：按"单只预算"判断，不是按总预算累加。
+    _f = float(regime.get("factor", 1.0) or 0)
+    want_n = max(1, round(top_k * _f))
+    _per = float(summ["total"]) * _f / max(want_n, 1)
+    afford_n = sum(1 for _p in picks.itertuples(index=False)
+                   if float(_p.price) * 100 <= _per)
+    target_n = max(1, min(want_n, afford_n)) if afford_n else 0
 
     return {
         "asof": snap["asof"],
@@ -252,8 +267,19 @@ def build_view(mode: str = "paper") -> dict:
                  for b in buys],
         "nav": nav,
         "trades": trades,
+        "watch": [{"code": r.code, "name": r.name,
+                   "price": round(float(r.price), 2),
+                   "score": round(float(r.score), 3),
+                   "risk": r.risk_level,
+                   "p20": pct(r.p20),
+                   "afford": bool(float(r.price) * 100 <= _per)}
+                  for r in watch.itertuples(index=False)],
         "universe": len(recs),
         "top_k": top_k,
+        "target_n": target_n,
+        "afford_n": afford_n,
+        "want_n": want_n,
+        "max_price": float((cfg.get("universe", {}) or {}).get("max_price") or 0),
     }
 
 
@@ -326,6 +352,7 @@ def api_save_config(payload: dict):
     for key, path in (("top_k", ["strategy", "top_k"]),
                       ("rebalance_days", ["backtest", "rebalance_days"]),
                       ("prefilter_top_n", ["universe", "prefilter_top_n"]),
+                      ("max_price", ["universe", "max_price"]),
                       ("max_loss_pct", ["plan", "stop", "max_loss_pct"]),
                       ("max_days", ["plan", "hold", "max_days"]),
                       ("max_single_pct", ["plan", "buy", "max_single_pct"])):
@@ -345,6 +372,7 @@ def api_save_config(payload: dict):
     for key, path in (("top_k", ["strategy", "top_k"]),
                       ("rebalance_days", ["backtest", "rebalance_days"]),
                       ("prefilter_top_n", ["universe", "prefilter_top_n"]),
+                      ("max_price", ["universe", "max_price"]),
                       ("max_loss_pct", ["plan", "stop", "max_loss_pct"]),
                       ("max_days", ["plan", "hold", "max_days"]),
                       ("max_single_pct", ["plan", "buy", "max_single_pct"])):
