@@ -61,9 +61,19 @@ def replay(prepared: dict, hist: dict, idx_df: pd.DataFrame, cfg: dict,
 
     hist 传后复权（算收益）；raw 传不复权（用来把价格缩放成真实报价）。
     """
+    # 成交与盯市一律用**不复权真实价**（当天券商 App 上的价格）。
+    # 旧做法是"后复权价 × 最新一天的分红系数"（类前复权），那个系数要用到今天
+    # 的分红才知道，等于让 2022 年的股数取决于 2026 年的分红 —— 未来函数。
+    # 实测影响：2024-11~2026-11 这一段，两种口径差 3.29 个百分点。
+    # 现在改成：价格用真实价，分红在除权日把现金记进账户，止损价同比例下调。
+    ratio = None
     if raw:
-        hist = rescale(hist, raw)
-    close, open_ = build_panels(hist)
+        close, open_ = build_panels(raw)
+        if hist:
+            hfq_close = build_panels(hist)[0]
+            ratio = (close / hfq_close).replace([np.inf, -np.inf], np.nan)
+    else:
+        close, open_ = build_panels(hist)
     dates = list(close.index)
     if start is not None:
         hit = [i for i, d in enumerate(dates) if d >= pd.Timestamp(start)]
@@ -104,6 +114,33 @@ def replay(prepared: dict, hist: dict, idx_df: pd.DataFrame, cfg: dict,
 
     for i in range(i0, i1 + 1):
         d = dates[i]
+
+        # ---------- 0. 除权除息：分红计入现金，止损价按同一比例下调 ----------
+        # ratio = 不复权收盘 / 后复权收盘，平时恒定；只有除权除息日才会跳一下。
+        # 不处理的话，除权当天价格凭空掉 5%，会既误判"跌破止损"，又白丢一笔分红。
+        if ratio is not None and i > 0:
+            pd_ = dates[i - 1]
+            for p in list(port.positions):
+                s_ = _sym(p["code"])
+                if s_ not in ratio.columns or pd_ not in ratio.index or d not in ratio.index:
+                    continue
+                r0, r1 = ratio.at[pd_, s_], ratio.at[d, s_]
+                if pd.isna(r0) or pd.isna(r1) or float(r0) <= 0:
+                    continue
+                q = float(r1) / float(r0)
+                if q >= 0.9995:
+                    continue
+                px_prev = px_on(close, pd_, s_)
+                if not px_prev:
+                    continue
+                if q >= 0.65:                      # 现金分红
+                    port.data["cash"] += p["shares"] * px_prev * (1 - q)
+                else:                              # 送转股 / 拆股
+                    extra = int(p["shares"] * (1 / q - 1))
+                    if extra > 0:
+                        p["shares"] += extra
+                if p.get("stop_loss"):
+                    p["stop_loss"] = round(float(p["stop_loss"]) * q, 3)
 
         # ---------- 1. 执行昨日收盘定下的单子（T+1 开盘价） ----------
         for od in pending:
