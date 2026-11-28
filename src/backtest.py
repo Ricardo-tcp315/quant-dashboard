@@ -12,7 +12,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from .strategy import add_features, score_frame
+from .strategy import add_features, score_frame, select_pool
 
 
 def build_panels(histories: dict):
@@ -145,7 +145,7 @@ def run_backtest(histories: dict, cfg: dict, feats: dict | None = None,
                 rows = pd.DataFrame(rows).T
                 # ---- 关键：按"截至 T 日的 20 日均成交额"动态选池（point-in-time）----
                 rows = rows.dropna(subset=["amount_ma20"])
-                rows = rows.sort_values("amount_ma20", ascending=False).head(int(cfg["universe"]["prefilter_top_n"]))
+                rows = select_pool(rows, cfg)
                 if len(rows) < top_k:
                     continue
                 sc = score_frame(rows, weights)
