@@ -238,6 +238,7 @@ body.static #btnSave{display:none}
 <div class="foot">
   数据：新浪财经（真实行情）· 后复权算因子、不复权报真实价 · 严格 T+1（T 日收盘出信号，T+1 开盘成交）<br>
   模拟盘 = 用同一套清单规则跑的虚拟账户，<b>不是实盘业绩</b>；单段回放含幸存者偏差，收益不代表未来。
+  <div id="disclose-body" style="margin-top:6px;color:#8a8f98"></div>
   本工具仅供个人研究，不构成投资建议。
 </div>
 
@@ -374,6 +375,16 @@ function render(v){
   $('#nav-tag').textContent = (v.nav||[]).length ? (v.nav[0].date + ' 起') : '无记录';
   $('#nav-note').textContent = st.sharpe!=null ? `夏普 ${st.sharpe.toFixed(2)} · 交易日 ${st.days}` : '';
 
+  // 已知偏差
+  if(INLINE.disclosure){
+    const dd = INLINE.disclosure;
+    $('#disclose-body').innerHTML = [
+      dd.pool ? '池子：' + dd.pool : '',
+      dd.universe ? dd.universe : '',
+      dd.benchmark ? dd.benchmark : ''
+    ].filter(Boolean).join(' ｜ ');
+  }
+
   // 流水
   const tr = v.trades||[];
   $('#tr-tag').textContent = tr.length + ' 笔（最近）';
@@ -483,7 +494,9 @@ $('#btnReplay').onclick = async () => {
       await fetchView();
       if(INLINE.config) renderParams(INLINE.config);
       if(INLINE.audit && INLINE.audit.passed === true){
-        $('#audit').textContent='通过 · 无未来函数'; $('#audit').style.color='#49c56a';
+        $('#audit').textContent = INLINE.audit.cutoffs
+          ? '通过 · ' + INLINE.audit.cutoffs + ' 个检查日' : '通过 · 无未来函数';
+        $('#audit').style.color='#49c56a';
       }else if(INLINE.audit && INLINE.audit.passed === false){
         $('#audit').textContent='未通过'; $('#audit').style.color='#f0524d';
       }else{
