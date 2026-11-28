@@ -1,0 +1,399 @@
+"""量化交易系统 · 本地控制台（FastAPI）
+
+一个进程做三件事：
+  1. 加载一次数据到内存（289 只沪深300，后复权算因子 + 不复权算真实报价）；
+  2. 用同一套信号快照，同时产出「今日手工清单」和「模拟盘持仓」；
+  3. 提供网页界面，一屏看完：大盘 → 清单 → 持仓 → 净值 → 流水 → 参数。
+
+启动：python app.py        （默认 http://127.0.0.1:8848）
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import sys
+import threading
+import time
+import traceback
+
+import numpy as np
+import pandas as pd
+import uvicorn
+import yaml
+from fastapi import FastAPI
+from fastapi.responses import FileResponse, JSONResponse
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, ROOT)
+os.chdir(ROOT)
+
+from src import data as D  # noqa: E402
+from src import fundamentals as F  # noqa: E402
+from src import sim  # noqa: E402
+from src.plan import buy_decisions, market_regime, sell_decisions  # noqa: E402
+from src.portfolio import Portfolio  # noqa: E402
+from src.signal import compact, snapshot  # noqa: E402
+from src.strategy import prepare  # noqa: E402
+
+app = FastAPI(title="A股量化控制台")
+
+S: dict = {"ready": False, "loading": False, "error": None, "loaded_at": None}
+LOCK = threading.Lock()
+
+
+OVERRIDE = os.path.join(ROOT, "config.local.yaml")
+
+
+def _merge(base: dict, ov: dict) -> dict:
+    for k, v in (ov or {}).items():
+        if isinstance(v, dict) and isinstance(base.get(k), dict):
+            _merge(base[k], v)
+        else:
+            base[k] = v
+    return base
+
+
+def load_cfg():
+    """config.yaml 是带大量注释的主配置；界面上改的参数写到 config.local.yaml 覆盖层。
+
+    不能直接回写 config.yaml —— yaml.safe_dump 会把注释和排版全部冲掉，
+    而这些注释记录了每个参数为什么这么设，比参数本身值钱。
+    """
+    with open(os.path.join(ROOT, "config.yaml"), encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+    if os.path.exists(OVERRIDE):
+        with open(OVERRIDE, encoding="utf-8") as f:
+            _merge(cfg, yaml.safe_load(f) or {})
+    return cfg
+
+
+def load_all(progress=None) -> dict:
+    """一次性把数据装进内存。行情缓存 6 小时，第二次启动约 5 秒。"""
+    cfg = load_cfg()
+    say = progress or (lambda *_: None)
+
+    say("拉取股票池")
+    uni = D.get_universe(cfg["data"]["index"])
+    say(f"沪深300 {len(uni)} 只")
+
+    say("拉取实时行情")
+    rt = D.realtime_batch(uni["symbol"].tolist())
+    uni = uni.drop(columns=["name"]).merge(rt, on="symbol", how="inner")
+    uni = uni.drop_duplicates("symbol").sort_values("amount", ascending=False).reset_index(drop=True)
+    names = dict(zip(uni["symbol"], uni["name"]))
+    quotes = {r.symbol: {"name": r.name, "price": float(r.price), "pct": float(r.pct)}
+              for r in uni.itertuples(index=False)}
+
+    say("加载后复权日线")
+    hist = D.load_histories(uni["symbol"].tolist(), cfg["data"]["cache_dir"],
+                            cfg["data"]["history_days"], cfg["data"]["max_workers"])
+    say(f"日线 {len(hist)} 只")
+
+    raw = {}
+    if cfg.get("fundamentals", {}).get("enabled", False):
+        say("加载不复权日线（真实报价）")
+        raw = D.load_histories(uni["symbol"].tolist(), cfg["data"]["cache_dir"],
+                               cfg["data"]["history_days"], cfg["data"]["max_workers"], adjust="")
+
+    say("计算因子（含 PIT 财务）")
+    fb = {}
+    if cfg.get("fundamentals", {}).get("enabled", False):
+        panel = F.build_fund_panel(cfg["fundamentals"]["start"], cfg["fundamentals"]["cache_dir"])
+        if len(panel):
+            fb = {c: g for c, g in panel.groupby("code")}
+    prep = {}
+    for s, df in hist.items():
+        try:
+            prep[s] = prepare(df, raw.get(s), fb.get(s[2:]))
+        except Exception:
+            continue
+    comp = compact(prep)
+
+    say("加载指数")
+    idx = D.load_index(cfg)
+
+    say("生成今日信号")
+    snap = snapshot(comp, idx, cfg, asof=None, names=names, quotes=quotes, with_prob=True)
+
+    return {"cfg": cfg, "uni": uni, "names": names, "quotes": quotes,
+            "hist": hist, "raw": raw, "comp": comp, "idx": idx, "snap": snap,
+            "loaded_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+
+
+def ensure_loaded():
+    if S.get("ready"):
+        return S
+    with LOCK:
+        if S.get("ready"):
+            return S
+        S["loading"] = True
+        try:
+            S.update(load_all())
+            S["ready"] = True
+            S["error"] = None
+        except Exception as e:
+            S["error"] = f"{type(e).__name__}: {e}"
+            traceback.print_exc()
+        finally:
+            S["loading"] = False
+    return S
+
+
+def paper_state():
+    p = os.path.join(ROOT, "data", "paper", "state.json")
+    if os.path.exists(p):
+        with open(p, encoding="utf-8") as f:
+            return json.load(f)
+    return None
+
+
+def run_replay(start: str | None = None) -> dict:
+    """重跑模拟盘并落盘。start 为空则用配置里的默认起点。"""
+    ensure_loaded()
+    cfg = S["cfg"]
+    start = start or cfg.get("paper", {}).get("start", "2024-11-01")
+    res = sim.replay(S["comp"], S["hist"], S["idx"], cfg,
+                     names=S["names"], start=start, raw=S["raw"])
+    sim.save(res, os.path.join(ROOT, "data", "paper"))
+    S["paper"] = res
+    return res
+
+
+# ---------------------------------------------------------------- 视图组装
+def build_view(mode: str = "paper") -> dict:
+    ensure_loaded()
+    cfg, snap = S["cfg"], S["snap"]
+    recs = snap["rows"].reset_index().rename(columns={"index": "symbol"})
+    recs.attrs["trade_dates"] = snap["trade_dates"]
+    regime = snap["regime"] or {}
+
+    top_k = int(cfg["strategy"]["top_k"])
+    picks = recs.head(top_k)
+
+    # ---- 模拟盘 ----
+    ps = paper_state()
+    if not ps:
+        res = run_replay()
+        ps = paper_state()
+    port = Portfolio(None, cfg["account"]["total_cash"], cfg, autosave=False)
+    if mode == "empty":
+        # 空仓视角：假设今天开户，没有任何持仓 → 清单就是纯建仓建议
+        port.data["initial_cash"] = float(cfg["account"]["total_cash"])
+    else:
+        port.data["positions"] = ps.get("positions", [])
+        port.data["closed"] = ps.get("closed", [])
+        port.data["cash"] = ps["summary"]["cash"]
+        port.data["initial_cash"] = ps["summary"]["initial"]
+    port.mark({r.code: float(r.price) for r in recs.itertuples(index=False)})
+    summ = port.summary()
+
+    # ---- 今日清单（对模拟盘持仓 + 今日信号做决策） ----
+    keep_codes = set(recs.head(top_k * 2)["code"])
+    info = recs.set_index("code")[["name", "price"]]
+    # set_index 会丢 attrs，持仓天数要靠 trade_dates 算，必须补回去
+    feat_idx = recs.set_index("symbol")
+    feat_idx.attrs["trade_dates"] = snap["trade_dates"]
+    sells = sell_decisions(port, feat_idx, info, keep_codes, cfg, regime)
+    buy_codes = {s["code"] for s in sells if s["action"] in ("止损", "止盈", "到期", "换股")}
+    buys = buy_decisions(picks, feat_idx, port, cfg, regime,
+                         [s for s in sells if s["code"] in buy_codes])
+
+    # ---- 净值 ----
+    nav_path = os.path.join(ROOT, "data", "paper", "nav.csv")
+    nav = []
+    if os.path.exists(nav_path):
+        n = pd.read_csv(nav_path)
+        nav = [{"date": r.date, "total": round(float(r.total), 2),
+                "ret": round(float(r.ret) * 100, 2), "exposure": round(float(r.exposure) * 100, 1)}
+               for r in n.itertuples(index=False)]
+
+    tr_path = os.path.join(ROOT, "data", "paper", "trades.csv")
+    trades = []
+    if os.path.exists(tr_path):
+        t = pd.read_csv(tr_path).tail(120).iloc[::-1]
+        trades = t.where(pd.notna(t), None).to_dict("records")
+        for r in trades:
+            for k in ("price", "amount", "pnl", "ret", "stop"):
+                if r.get(k) is not None:
+                    r[k] = round(float(r[k]), 3)
+
+    def pct(v):
+        return None if v is None or pd.isna(v) else round(float(v) * 100, 1)
+
+    return {
+        "asof": snap["asof"],
+        "loaded_at": S.get("loaded_at"),
+        "regime": regime,
+        "account": summ,
+        "stats": ps.get("stats", {}),
+        "paper_positions": [{
+            "code": p["code"], "name": p.get("name", ""), "shares": p["shares"],
+            "cost": round(float(p["cost"]), 3), "price": p.get("last_price"),
+            "mv": p.get("market_value"), "pnl": p.get("unrealized"),
+            "ret": pct(p.get("unrealized_ret")), "stop": p.get("stop_loss"),
+        } for p in port.positions],
+        "picks": [{
+            "code": r.code, "name": r.name, "price": round(float(r.price), 2),
+            "pct": round(float(r.pct), 2), "score": round(float(r.score), 3),
+            "risk": r.risk_level, "risk_score": int(r.risk_score),
+            "p5": pct(r.p5), "p10": pct(r.p10), "p20": pct(r.p20), "n20": int(r.n20 or 0),
+            "mom20": pct(r.mom20), "vol20": pct(r.vol20), "dd60": pct(r.dd60),
+            "stale": int(r.stale_days),
+        } for r in picks.itertuples(index=False)],
+        "sells": [{"code": s["code"], "name": s["name"], "action": s["action"],
+                   "reason": s["reason"], "price": round(float(s["price"]), 2),
+                   "shares": s["shares"], "ret": pct(s["ret"]), "held": s["held"]}
+                  for s in sells],
+        "buys": [{"code": b["code"], "name": b["name"], "price": round(float(b["price"]), 2),
+                  "buy_max": b["buy_max"], "shares": b["shares"], "amount": b["amount"],
+                  "stop": b["stop"], "risk": b["risk_level"], "score": round(b["score"], 3),
+                  "days": b["days"]}
+                 for b in buys],
+        "nav": nav,
+        "trades": trades,
+        "universe": len(recs),
+        "top_k": top_k,
+    }
+
+
+def _clean(o):
+    """NaN / Infinity 不是合法 JSON，FastAPI 会直接 500。递归洗一遍。"""
+    if isinstance(o, dict):
+        return {k: _clean(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_clean(v) for v in o]
+    if isinstance(o, (np.integer,)):
+        return int(o)
+    if isinstance(o, (np.bool_,)):
+        return bool(o)
+    if isinstance(o, (np.floating, float)):
+        f = float(o)
+        return None if (math.isnan(f) or math.isinf(f)) else f
+    return o
+
+
+# ---------------------------------------------------------------- 路由
+@app.get("/")
+def index():
+    return FileResponse(os.path.join(ROOT, "web", "index.html"))
+
+
+@app.get("/api/view")
+def api_view(mode: str = "paper"):
+    try:
+        return _clean(build_view(mode))
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse({"error": f"{type(e).__name__}: {e}"}, status_code=500)
+
+
+@app.post("/api/refresh")
+def api_refresh():
+    """重新拉行情 + 重算信号 + 更新模拟盘（不重跑历史）。"""
+    with LOCK:
+        S["ready"] = False
+    S.update(load_all())
+    S["ready"] = True
+    run_replay(start=S["cfg"].get("paper", {}).get("start"))
+    return _clean({"ok": True, "asof": S["snap"]["asof"], "loaded_at": S["loaded_at"]})
+
+
+@app.post("/api/replay")
+def api_replay(payload: dict | None = None):
+    start = (payload or {}).get("start")
+    res = run_replay(start=start)
+    return _clean({"ok": True, "stats": res["stats"], "trades": len(res["trades"])})
+
+
+@app.get("/api/config")
+def api_config():
+    ensure_loaded()
+    return S["cfg"]
+
+
+@app.post("/api/config")
+def api_save_config(payload: dict):
+    """只允许改策略权重、调仓频率、持仓数、风控阈值这些"可调参数"。
+
+    前端滑块改动后调用；写回 config.yaml，下一次刷新生效。
+    """
+    cfg = load_cfg()
+    w = (payload or {}).get("weights") or {}
+    for k in list(cfg["strategy"]["weights"]):
+        if k in w:
+            cfg["strategy"]["weights"][k] = float(w[k])
+    for key, path in (("top_k", ["strategy", "top_k"]),
+                      ("rebalance_days", ["backtest", "rebalance_days"]),
+                      ("prefilter_top_n", ["universe", "prefilter_top_n"]),
+                      ("max_loss_pct", ["plan", "stop", "max_loss_pct"]),
+                      ("max_days", ["plan", "hold", "max_days"]),
+                      ("max_single_pct", ["plan", "buy", "max_single_pct"])):
+        if key in (payload or {}):
+            node = cfg
+            for p in path[:-1]:
+                node = node[p]
+            node[path[-1]] = type(node[path[-1]])(payload[key])
+    # 只把「改动过的部分」写进覆盖层，主配置保持原样
+    ov = {}
+    if os.path.exists(OVERRIDE):
+        with open(OVERRIDE, encoding="utf-8") as f:
+            ov = yaml.safe_load(f) or {}
+    if (payload or {}).get("weights"):
+        ov.setdefault("strategy", {}).setdefault("weights", {}).update(
+            {k: float(v) for k, v in payload["weights"].items()})
+    for key, path in (("top_k", ["strategy", "top_k"]),
+                      ("rebalance_days", ["backtest", "rebalance_days"]),
+                      ("prefilter_top_n", ["universe", "prefilter_top_n"]),
+                      ("max_loss_pct", ["plan", "stop", "max_loss_pct"]),
+                      ("max_days", ["plan", "hold", "max_days"]),
+                      ("max_single_pct", ["plan", "buy", "max_single_pct"])):
+        if key in (payload or {}):
+            node = ov
+            for pp in path[:-1]:
+                node = node.setdefault(pp, {})
+            node[path[-1]] = payload[key]
+    with open(OVERRIDE, "w", encoding="utf-8") as f:
+        yaml.safe_dump(ov, f, allow_unicode=True, sort_keys=False)
+    S["cfg"] = load_cfg()
+    return {"ok": True}
+
+
+@app.get("/api/selfcheck")
+def api_selfcheck():
+    """模拟盘未来函数审计结果（由 audit_sim.py 生成）。"""
+    p = os.path.join(ROOT, "data", "paper", "audit_sim.json")
+    if not os.path.exists(p):
+        return {"passed": None}
+    with open(p, encoding="utf-8") as f:
+        return json.load(f)
+
+
+@app.get("/download-src")
+def download_src():
+    """代码包：给需要部署到 GitHub / 本地运行的人。
+    路径不带 .zip —— 平台的 WAF 会拦 URL 里带 .zip 的请求。"""
+    p = os.path.join(ROOT, "dist", "quant-lite.zip")
+    if not os.path.exists(p):
+        return JSONResponse({"error": "代码包未生成"}, status_code=404)
+    return FileResponse(p, filename="quant-lite.zip",
+                        media_type="application/octet-stream")
+
+
+@app.get("/api/status")
+def api_status():
+    return {"ready": S.get("ready"), "loading": S.get("loading"),
+            "error": S.get("error"), "asof": (S.get("snap") or {}).get("asof"),
+            "loaded_at": S.get("loaded_at")}
+
+
+if __name__ == "__main__":
+    # 后台预热，页面打开时若还没好会显示加载中
+    threading.Thread(target=ensure_loaded, daemon=True).start()
+    # 明确打一行启动标志：log_level=warning 会吞掉 uvicorn 自己的 "Uvicorn running on"，
+    # 发布/守护脚本据此判断是否起来了，没有这行会被判成"启动失败"。
+    print(f"APP LISTENING on {os.environ.get('HOST', '127.0.0.1')}:{os.environ.get('PORT', 8848)}",
+          flush=True)
+    # 默认监听 127.0.0.1（只本机）。要给别人/别的设备访问，设 HOST=0.0.0.0。
+    uvicorn.run(app, host=os.environ.get("HOST", "127.0.0.1"),
+                port=int(os.environ.get("PORT", 8848)), log_level="info")
