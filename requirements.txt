@@ -1,4 +1,7 @@
-akshare>=1.18
+# akshare 改名很勤（1.20.44 起 stock_zh_index_daily→index_zh_daily_sina，
+# 1.20.46/1.20.64 又两次改 stock_zh_a_daily），不锁版本会导致哪天跑起来突然
+# 全部股票抓不到、静默降级成空池。这里钉死已验证的版本。
+akshare==1.18.22
 pandas>=2.0
 numpy>=1.24
 requests>=2.28
