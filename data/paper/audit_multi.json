@@ -1,0 +1,84 @@
+{
+  "cutoffs": [
+    {
+      "cutoff": "2024-12-31",
+      "trades": 13,
+      "trades_identical": true,
+      "signal_identical": true,
+      "top": [
+        "601398",
+        "600919",
+        "601988",
+        "601939"
+      ],
+      "secs": 10.4
+    },
+    {
+      "cutoff": "2025-03-31",
+      "trades": 25,
+      "trades_identical": true,
+      "signal_identical": true,
+      "top": [
+        "601229",
+        "601916",
+        "601988",
+        "601939"
+      ],
+      "secs": 11.3
+    },
+    {
+      "cutoff": "2025-06-30",
+      "trades": 38,
+      "trades_identical": true,
+      "signal_identical": true,
+      "top": [
+        "601916",
+        "600016",
+        "600039",
+        "603993"
+      ],
+      "secs": 12.2
+    },
+    {
+      "cutoff": "2025-09-30",
+      "trades": 62,
+      "trades_identical": true,
+      "signal_identical": true,
+      "top": [
+        "000630",
+        "601618",
+        "000157",
+        "601727"
+      ],
+      "secs": 13.5
+    },
+    {
+      "cutoff": "2026-03-31",
+      "trades": 95,
+      "trades_identical": true,
+      "signal_identical": true,
+      "top": [
+        "003816",
+        "601998",
+        "601988",
+        "600015"
+      ],
+      "secs": 15.3
+    },
+    {
+      "cutoff": "2026-06-30",
+      "trades": 116,
+      "trades_identical": true,
+      "signal_identical": true,
+      "top": [
+        "601901",
+        "601377",
+        "601878",
+        "600061"
+      ],
+      "secs": 16.9
+    }
+  ],
+  "passed": true,
+  "method": "检查日之后价格×1.5、成交量×3（含不复权价与指数），重算因子后重跑"
+}
