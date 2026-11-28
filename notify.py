@@ -212,9 +212,16 @@ def send_pushplus(token: str, title: str, body: str) -> str:
 
 
 def send_serverchan(key: str, title: str, body: str) -> str:
-    url = (f"https://{key.split('T')[0]}.push.ft07.com/send/{key}.send"
-           if key.startswith("sctp") else f"https://sctapi.ftqq.com/{key}.send")
-    r = requests.post(url, data={"title": title, "desp": body}, timeout=TIMEOUT)
+    key = key.strip()
+    if key.startswith("sctp"):
+        # Server酱³ 的 key 形如 sctp<UID>t<KEY>，推送域名必须带上中间那段 UID，
+        # 用 sctapi 的老地址会直接 404
+        uid = key[4:].split("t")[0]
+        url = f"https://{uid}.push.ft07.com/send/{key}.send"
+    else:
+        url = f"https://sctapi.ftqq.com/{key}.send"
+    # title 上限 32 字，超了接口直接拒
+    r = requests.post(url, data={"title": title[:32], "desp": body}, timeout=TIMEOUT)
     j = r.json()
     if j.get("code") not in (0, 200):
         raise RuntimeError(f"serverchan: {j.get('code')} {j.get('message') or j.get('msg')}")
