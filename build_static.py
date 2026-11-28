@@ -30,6 +30,31 @@ def _inline_json(obj) -> str:
     return s.replace("</", "<\\/")
 
 
+def _disclosure() -> dict:
+    """把「已知偏差」写进页面，而不是只写在文档里。
+
+    数据来自 output/lookahead.json（audit_lookahead.py 生成），缺失时只留一句提示。
+    """
+    path = os.path.join(ROOT, "output", "lookahead.json")
+    d = {"universe": "沪深300 现成分股，含幸存者偏差：历史上被剔除的（通常跌得多）不在池内，"
+                     "所以绝对收益偏乐观，别拿去和指数 ETF 比"}
+    if not os.path.exists(path):
+        return d
+    try:
+        with open(path, encoding="utf-8") as f:
+            j = json.load(f)
+        u = j.get("universe") or {}
+        if u.get("eq_weight_return") is not None:
+            d["benchmark"] = (f"2022-07 至今：同池等权买入持有 {u['eq_weight_return']:+.1f}%，"
+                              f"同期真实沪深300 {u.get('index_return', 0):+.1f}%；"
+                              f"差额主要是选池偏差，不是策略能力")
+        if u.get("n"):
+            d["pool"] = f"{u['n']} 只 · 其中 {u.get('listed_after_window_start', 0)} 只上市晚于窗口起点"
+    except Exception:
+        pass
+    return d
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="site", help="输出目录")
@@ -79,6 +104,17 @@ def main() -> int:
     if os.path.exists(audit_path):
         with open(audit_path, encoding="utf-8") as f:
             audit = json.load(f)
+    # 多检查日审计优先：单点通过可能只是"那天恰好没问题"
+    multi_path = os.path.join(ROOT, "data", "paper", "audit_multi.json")
+    if os.path.exists(multi_path):
+        with open(multi_path, encoding="utf-8") as f:
+            multi = json.load(f)
+        audit = {"passed": multi.get("passed"),
+                 "cutoffs": len(multi.get("cutoffs") or []),
+                 "method": multi.get("method"),
+                 "detail": [{"cutoff": r["cutoff"], "trades": r["trades"],
+                             "ok": r["trades_identical"] and r["signal_identical"]}
+                            for r in (multi.get("cutoffs") or [])]}
 
     payload = {
         "built_at": views["paper"].get("loaded_at") or views["paper"].get("asof"),
@@ -86,6 +122,7 @@ def main() -> int:
         "config": A._clean(A.load_cfg()),
         "audit": A._clean(audit),
         "views": views,
+        "disclosure": _disclosure(),
     }
 
     tpl_path = os.path.join(ROOT, "web", "index.html")
