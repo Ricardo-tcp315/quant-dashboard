@@ -176,7 +176,21 @@ def load_index(cfg: dict | None = None, days: int | None = None,
         days = int(d.get("history_days", 500)) + 120
     sym = symbol or IDX_MAP.get(str(d.get("index", "000300")), "sh000300")
     try:
-        df = ak.stock_zh_index_daily(symbol=sym)
+        df = None
+        # 1.20.44 起 stock_zh_index_daily 改名为 index_zh_daily_sina，参数不变。
+        # 两个名字都试，避免上游改名直接把择时模块打死。
+        for fn_name in ("stock_zh_index_daily", "index_zh_daily_sina"):
+            fn = getattr(ak, fn_name, None)
+            if fn is None:
+                continue
+            try:
+                df = fn(symbol=sym)
+                if df is not None and len(df):
+                    break
+            except Exception:
+                df = None
+        if df is None or len(df) == 0:
+            raise RuntimeError(f"指数 {sym} 无数据（akshare 接口名可能又变了）")
         df["date"] = pd.to_datetime(df["date"])
         return df.sort_values("date").drop_duplicates("date").reset_index(drop=True).tail(days)
     except Exception:
@@ -219,7 +233,18 @@ def _fetch_daily(symbol: str, adjust: str):
     那样 PB 会算错，而且前复权本身就是未来函数。
     """
     try:
-        df = ak.stock_zh_a_daily(symbol=symbol, adjust=adjust)
+        # 1.20.46 起 stock_zh_a_daily 改名为 stock_zh_a_daily_sina（参数不变）；
+        # 1.20.64 又改成 stock_zh_a_hist_sina（参数不同，暂不兼容）。
+        df = None
+        for fn_name in ("stock_zh_a_daily", "stock_zh_a_daily_sina"):
+            fn = getattr(ak, fn_name, None)
+            if fn is None:
+                continue
+            try:
+                df = fn(symbol=symbol, adjust=adjust)
+                break
+            except Exception:
+                df = None
         if df is None or len(df) == 0:
             return None
         return df
