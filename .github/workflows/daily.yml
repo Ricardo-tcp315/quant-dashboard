@@ -48,12 +48,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      # 记账失败不阻断出页面：哪怕今天网络有问题，也要让人看到最近一次的结果
-      - name: 记录当日纸面交易
-        continue-on-error: true
-        run: python paper.py
-
-      - name: 生成静态页面
+      # 不再调用 paper.py：它维护的是另一套增量账本（ledger.json），
+      # 与回放账本（state.json）格式不同，交叉写入会 KeyError。
+      # 现在由 build_static 每次按历史重算到最新交易日，单一数据源、可复现，
+      # 也省掉了 paper.py 里那次 20 分钟的全量抓取。
+      - name: 生成静态页面（含重算账本）
         run: python build_static.py --out site
 
       - name: 提交账本
