@@ -131,6 +131,18 @@ plan:
     # 这只是仓位口径的修正，不改变选股：137 笔成交、68 笔平仓与 20% 版本完全一致。
     max_single_pct: 0.35
 
+# 排除法：先划掉「逻辑上不可能」，再在幸存者里排序。
+# 硬约束（afford/liquid/fresh/not_st/distinct）不满足 = 这件事不成立，直接出局；
+# 软约束（trend/not_chase/vol_ok）只记录不否决 —— 趋势破了仍然可能涨，只是赔率差。
+# 把软约束当硬用会把池子砍光；把硬约束当软用等于没筛。
+eliminate:
+  min_amount_ma20: 2.0e7   # 20 日均成交额下限，低于此值 1 万的单子进得去出不来
+  max_stale_days: 5        # 行情停更超 5 天视为不可信
+  max_mom20: 0.35          # 20 日涨幅超 35%，不追
+  max_drawdown60: -0.45    # 距 60 日高点跌超 45%，趋势已坏
+  max_vol20: 0.80          # 年化波动上限
+  max_corr: 0.70           # 与已持仓的 60 日相关系数上限，超过视为同一个赌注下两次
+
 execution:
   mode: manual             # manual=只出清单，你手工下单（推荐）；sim=内置模拟盘；ths=同花顺桥接(需Windows)；qmt=券商接口
 

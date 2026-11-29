@@ -152,11 +152,12 @@ def compose(v: dict, preopen: bool = False) -> tuple[str, str]:
         if not buys:
             L.append("无")
         for b in buys:
+            flag = "　⚠ 未过排除法：" + (b.get("elim_note") or "") if b.get("elim") == "×" else ""
             L.append(f"- **{b.get('name','')} {b.get('code','')}** {b.get('shares','')} 股 "
                      f"≤ ¥{_num(b.get('buy_max') or b.get('price'))}"
                      f"（约 ¥{_num(b.get('amount'), 0)}）"
                      f"｜止损 {_num(b.get('stop'))}"
-                     f"｜计划持 {b.get('days','—')} 天")
+                     f"｜计划持 {b.get('days','—')} 天{flag}")
 
     if pos:
         L.append("")
@@ -172,14 +173,22 @@ def compose(v: dict, preopen: bool = False) -> tuple[str, str]:
 
     watch = v.get("watch") or []
     if watch:
-        L.append("")
-        L.append("### 观察池（没买，先看着）")
         seen = {p.get("code") for p in pos} | {b.get("code") for b in buys}
-        for w in watch[:5]:
-            if w.get("code") in seen:
-                continue
+        # 排除法判死的直接不展示 —— 观察池的意义是「备选」，不是「落选名单」。
+        # 但要把死了几只、为什么，写一行，否则人不知道自己被拿掉了什么。
+        alive = [w for w in watch if w.get("code") not in seen and w.get("elim") != "×"]
+        dead = [w for w in watch if w.get("code") not in seen and w.get("elim") == "×"]
+        L.append("")
+        L.append("### 观察池（排除法筛过）")
+        if not alive:
+            L.append("无 —— 顺位的都已被排除")
+        for w in alive[:4]:
             L.append(f"- {w.get('name','')} {w.get('code','')} ¥{_num(w.get('price'))}"
                      f"｜20日涨概率 {w.get('p20') if w.get('p20') is not None else '—'}%")
+        if dead:
+            reasons = "；".join(f"{d.get('name','')}（{(d.get('elim_note') or '不合条件')[:18]}）"
+                               for d in dead[:3])
+            L.append(f"- 另有 {len(dead)} 只被判死：{reasons}")
 
     tn = v.get("target_n")
     if tn is not None:

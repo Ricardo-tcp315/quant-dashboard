@@ -123,6 +123,7 @@ def main() -> int:
         "audit": A._clean(audit),
         "views": views,
         "disclosure": _disclosure(),
+        "elimination": views["paper"].get("elimination"),
     }
 
     tpl_path = os.path.join(ROOT, "web", "index.html")
@@ -151,7 +152,10 @@ def main() -> int:
                    "sells": _v.get("sells"), "buys": _v.get("buys"),
                    "watch": _v.get("watch"), "target_n": _v.get("target_n"),
                    "universe": _v.get("universe"), "max_price": _v.get("max_price"),
-                   "stats": _v.get("stats"), "built_at": payload["built_at"]},
+                   "stats": _v.get("stats"), "built_at": payload["built_at"],
+                   # 排除法体检结果：推送里要用，也留档供事后复盘
+                   "elimination": _v.get("elimination"),
+                   "per_budget": _v.get("per_budget")},
                   f, ensure_ascii=False, default=str)
 
     size_kb = os.path.getsize(out_path) / 1024

@@ -31,6 +31,7 @@ os.chdir(ROOT)
 from src import data as D  # noqa: E402
 from src import fundamentals as F  # noqa: E402
 from src import sim  # noqa: E402
+from src.eliminate import corr_matrix, shadow_table  # noqa: E402
 from src.plan import buy_decisions, market_regime, sell_decisions  # noqa: E402
 from src.portfolio import Portfolio  # noqa: E402
 from src.signal import compact, snapshot  # noqa: E402
@@ -160,6 +161,12 @@ def run_replay(start: str | None = None) -> dict:
     return res
 
 
+def _sym(code: str) -> str:
+    """6 位代码 → 新浪风格的 symbol（sh601169）。相关系数计算要按 symbol 对齐。"""
+    c = str(code).zfill(6)
+    return ("sh" if c[0] in "56" else "sz") + c
+
+
 # ---------------------------------------------------------------- 视图组装
 def build_view(mode: str = "paper") -> dict:
     ensure_loaded()
@@ -236,6 +243,19 @@ def build_view(mode: str = "paper") -> dict:
                    if float(_p.price) * 100 <= _per)
     target_n = max(1, min(want_n, afford_n)) if afford_n else 0
 
+    # ---- 排除法体检（影子模式：只记录，不改下单） ----
+    # 打分决定「谁更像」，排除法决定「谁根本不可能」。两者结论不一致的地方，
+    # 才是最值得看的地方 —— 先观察，不急着让裁判上场。
+    _watch_codes = [str(c) for c in recs.head(max(top_k, 12))["code"]]
+    _hist = S.get("hist") or {}
+    _anchor_syms = [_sym(p["code"]) for p in port.positions]
+    _corr = corr_matrix(_hist, snap["asof"], list(feat_idx.index) + _anchor_syms) \
+        if _hist and _anchor_syms else None
+    elim = shadow_table(feat_idx, _watch_codes, _per, cfg,
+                        {r.symbol: r.name for r in recs.itertuples(index=False)},
+                        corr=_corr, anchors=_anchor_syms)
+    _elim_by_code = {str(x["code"]): x for x in elim["picks_checked"]}
+
     return {
         "asof": snap["asof"],
         "loaded_at": S.get("loaded_at"),
@@ -263,7 +283,10 @@ def build_view(mode: str = "paper") -> dict:
         "buys": [{"code": b["code"], "name": b["name"], "price": round(float(b["price"]), 2),
                   "buy_max": b["buy_max"], "shares": b["shares"], "amount": b["amount"],
                   "stop": b["stop"], "risk": b["risk_level"], "score": round(b["score"], 3),
-                  "days": b["days"]}
+                  "days": b["days"],
+                  # 打分选中但被排除法判死的，必须让人看见 —— 这是两套方法打架的地方
+                  "elim": ("√" if _elim_by_code.get(str(b["code"]), {}).get("hard_pass", True) else "×"),
+                  "elim_note": _elim_by_code.get(str(b["code"]), {}).get("hard_reason") or ""}
                  for b in buys],
         "nav": nav,
         "trades": trades,
@@ -272,7 +295,10 @@ def build_view(mode: str = "paper") -> dict:
                    "score": round(float(r.score), 3),
                    "risk": r.risk_level,
                    "p20": pct(r.p20),
-                   "afford": bool(float(r.price) * 100 <= _per)}
+                   "afford": bool(float(r.price) * 100 <= _per),
+                   # 排除法的判定只作展示：√ = 硬约束全过，× = 逻辑上不该买
+                   "elim": ("√" if _elim_by_code.get(str(r.code), {}).get("hard_pass", True) else "×"),
+                   "elim_note": _elim_by_code.get(str(r.code), {}).get("hard_reason") or ""}
                   for r in watch.itertuples(index=False)],
         "universe": len(recs),
         "top_k": top_k,
@@ -280,6 +306,8 @@ def build_view(mode: str = "paper") -> dict:
         "afford_n": afford_n,
         "want_n": want_n,
         "max_price": float((cfg.get("universe", {}) or {}).get("max_price") or 0),
+        "per_budget": round(float(_per), 2),
+        "elimination": elim,
     }
 
 
