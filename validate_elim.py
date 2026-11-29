@@ -107,12 +107,16 @@ def desc(x) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=int, default=120, help="回看多少个交易日")
+    ap.add_argument("--corr", type=float, default=None,
+                    help="覆盖 max_corr，做阈值敏感性（1.01 = 关掉相关性去重）")
     ap.add_argument("--json", default="output/validate_elim.json")
     args = ap.parse_args()
 
     A.ensure_loaded()
     S = A.S
     cfg = S["cfg"]
+    if args.corr is not None:
+        cfg = {**cfg, "eliminate": {**(cfg.get("eliminate") or {}), "max_corr": args.corr}}
     idx = S["idx"]
     names = S["names"]
     dates = idx["date"].tolist()
