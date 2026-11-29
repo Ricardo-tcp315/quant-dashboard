@@ -384,7 +384,8 @@ function render(v){
     $('#disclose-body').innerHTML = [
       dd.pool ? '池子：' + dd.pool : '',
       dd.universe ? dd.universe : '',
-      dd.benchmark ? dd.benchmark : ''
+      dd.benchmark ? dd.benchmark : '',
+      '排除法（√/×）：仅作体检，120 日回放未见收益优势（3 只/20 日显著为负），不参与下单'
     ].filter(Boolean).join(' ｜ ');
   }
 

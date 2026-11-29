@@ -186,9 +186,11 @@ def compose(v: dict, preopen: bool = False) -> tuple[str, str]:
             L.append(f"- {w.get('name','')} {w.get('code','')} ¥{_num(w.get('price'))}"
                      f"｜20日涨概率 {w.get('p20') if w.get('p20') is not None else '—'}%")
         if dead:
-            reasons = "；".join(f"{d.get('name','')}（{(d.get('elim_note') or '不合条件')[:18]}）"
+            reasons = "；".join(f"{d.get('name','')}（{(d.get('elim_note') or '不合条件')[:24]}）"
                                for d in dead[:3])
             L.append(f"- 另有 {len(dead)} 只被判死：{reasons}")
+        if alive or dead:
+            L.append("- 注：排除法 120 日回放未见收益优势，仅作提示，不必照此操作")
 
     tn = v.get("target_n")
     if tn is not None:
