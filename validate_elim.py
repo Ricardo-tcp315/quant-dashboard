@@ -107,6 +107,8 @@ def desc(x) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=int, default=120, help="回看多少个交易日")
+    ap.add_argument("--segments", type=int, default=0,
+                    help="把样本切成 N 段，逐段检验方向是否一致（稳定性）")
     ap.add_argument("--corr", type=float, default=None,
                     help="覆盖 max_corr，做阈值敏感性（1.01 = 关掉相关性去重）")
     ap.add_argument("--json", default="output/validate_elim.json")
@@ -181,54 +183,95 @@ def main() -> int:
         print("没有可用的样本")
         return 1
 
-    # ---------------------------------------------------------------- Q1/Q4
+    # ---------------------------------------------------------------- 评估函数
+    def evaluate(sub: list, topk: int, h: int) -> dict | None:
+        """在一段交易日上比较两套方法。样本不足返回 None。"""
+        recs = []
+        for c in sub:
+            base, elim = c["ranked"][:topk], c["surv"][:topk]
+            if len(base) < topk or len(elim) < topk:
+                continue
+            rb, re_ = _ret(fwd[h], c["asof"], base), _ret(fwd[h], c["asof"], elim)
+            if rb is None or re_ is None:
+                continue
+            cb = ec = None
+            cm = c["corr"]
+            if cm is not None and not cm.empty:
+                def _avg(xs):
+                    v = [float(cm.at[a, b]) for i_, a in enumerate(xs)
+                         for b in xs[i_ + 1:] if a in cm.index and b in cm.index]
+                    return sum(v) / len(v) if v else None
+                cb, ec = _avg(base), _avg(elim)
+            recs.append({"asof": c["asof"], "base": rb, "elim": re_, "cb": cb, "ce": ec,
+                         "same": set(base) == set(elim),
+                         "overlap": len(set(base) & set(elim)) / topk})
+        if not recs:
+            return None
+        df = pd.DataFrame(recs)
+        d = (df["elim"] - df["base"]).to_numpy(dtype=float)
+        lo, hi = boot_ci(d)
+        b, e = desc(df["base"]), desc(df["elim"])
+        return {
+            "topk": topk, "horizon": h, "n": len(df), "base": b, "elim": e,
+            "diff_mean": float(np.nanmean(d)), "diff_lo": lo, "diff_hi": hi,
+            "win_diff": (float("nan") if np.allclose(d, 0) else float(np.nanmean(d > 0))),
+            "diff_p10": float(np.nanpercentile(d, 10)),
+            "diff_p50": float(np.nanpercentile(d, 50)),
+            "diff_p90": float(np.nanpercentile(d, 90)),
+            "diff_worst": float(np.nanmin(d)), "diff_best": float(np.nanmax(d)),
+            "base_worst": b.get("min"), "elim_worst": e.get("min"),
+            "same_pct": float(df["same"].mean()),
+            "overlap": float(df["overlap"].mean()),
+            "base_corr": float(np.nanmean(df["cb"])) if df["cb"].notna().any() else None,
+            "elim_corr": float(np.nanmean(df["ce"])) if df["ce"].notna().any() else None,
+        }
+
     grid = []
     for topk in (1, 2, 3):
         for h in horizons:
-            recs = []
-            for c in cache:
-                base = c["ranked"][:topk]
-                elim = c["surv"][:topk]
-                if len(base) < topk or len(elim) < topk:
-                    continue
-                rb, re_ = _ret(fwd[h], c["asof"], base), _ret(fwd[h], c["asof"], elim)
-                if rb is None or re_ is None:
-                    continue
-                cb = ec = None
-                cm = c["corr"]
-                if cm is not None and not cm.empty:
-                    def _avg(xs):
-                        v = [float(cm.at[a, b]) for i, a in enumerate(xs)
-                             for b in xs[i + 1:] if a in cm.index and b in cm.index]
-                        return sum(v) / len(v) if v else None
-                    cb, ec = _avg(base), _avg(elim)
-                recs.append({"asof": c["asof"], "base": rb, "elim": re_,
-                             "cb": cb, "ce": ec,
-                             "same": set(base) == set(elim),
-                             "overlap": len(set(base) & set(elim)) / topk})
-            if not recs:
+            g = evaluate(cache, topk, h)
+            if g:
+                grid.append(g)
+
+    # ---------------------------------------------------------------- 分段稳定性
+    segs: list[dict] = []
+    if args.segments and args.segments >= 2:
+        size = max(1, len(cache) // args.segments)
+        print("\n" + BANNER)
+        print(f"Q0 分段稳定性：{len(cache)} 天切成 {args.segments} 段，每段各算一遍")
+        print(BANNER)
+        cols = [(2, 5), (2, 20), (3, 5), (3, 20)]
+        print(f"{'段':<4}{'区间':<25}" + "".join(f"{f'{a}只/{b}日':>12}" for a, b in cols))
+        for k in range(args.segments):
+            a0 = k * size
+            a1 = (k + 1) * size if k < args.segments - 1 else len(cache)
+            sub = cache[a0:a1]
+            if len(sub) < 20:
                 continue
-            df = pd.DataFrame(recs)
-            d = (df["elim"] - df["base"]).to_numpy(dtype=float)
-            lo, hi = boot_ci(d)
-            b, e = desc(df["base"]), desc(df["elim"])
-            grid.append({
-                "topk": topk, "horizon": h, "n": len(df),
-                "base": b, "elim": e,
-                "diff_mean": float(np.nanmean(d)), "diff_lo": lo, "diff_hi": hi,
-                # 两套方法选了完全一样的票时，差值恒为 0，「差>0 占比」没有意义
-                "win_diff": (float("nan") if np.allclose(d, 0)
-                             else float(np.nanmean(d > 0))),
-                "diff_p10": float(np.nanpercentile(d, 10)),
-                "diff_p50": float(np.nanpercentile(d, 50)),
-                "diff_p90": float(np.nanpercentile(d, 90)),
-                "diff_worst": float(np.nanmin(d)), "diff_best": float(np.nanmax(d)),
-                "base_worst": b.get("min"), "elim_worst": e.get("min"),
-                "same_pct": float(df["same"].mean()),
-                "overlap": float(df["overlap"].mean()),
-                "base_corr": float(np.nanmean(df["cb"])) if df["cb"].notna().any() else None,
-                "elim_corr": float(np.nanmean(df["ce"])) if df["ce"].notna().any() else None,
-            })
+            rng = f"{str(sub[0]['asof'])[:10]}→{str(sub[-1]['asof'])[:10]}"
+            cells, row = [], {"seg": k + 1, "from": str(sub[0]["asof"])[:10],
+                              "to": str(sub[-1]["asof"])[:10], "values": {}}
+            for topk, h in cols:
+                g = evaluate(sub, topk, h)
+                if g is None:
+                    cells.append("—")
+                    continue
+                cells.append(f"{g['diff_mean'] * 100:+.2f}")
+                row["values"][f"{topk}/{h}"] = round(g["diff_mean"] * 100, 3)
+            segs.append(row)
+            print(f"{k + 1:<4}{rng:<25}" + "".join(f"{c:>12}" for c in cells))
+        # 符号一致性：真有效的规则，各段方向应当大体朝同一侧
+        for topk, h in ((2, 20), (2, 5)):
+            vs = [r["values"].get(f"{topk}/{h}") for r in segs]
+            vs = [v for v in vs if v is not None]
+            if not vs:
+                continue
+            pos = sum(1 for v in vs if v > 0.001)
+            neg = sum(1 for v in vs if v < -0.001)
+            zero = len(vs) - pos - neg
+            verdict = "符号来回翻，属噪声" if (pos and neg) else "方向一致"
+            print(f"  {topk}只/{h}日：{pos} 段为正、{neg} 段为负、{zero} 段无差异 —— {verdict}")
+        print("  这一栏比总平均值重要：总平均会被某一段的大行情决定，分段才看得出是不是规律。")
 
     print("\n" + BANNER)
     print("Q1 组合收益：排除法 vs 纯打分（配对，同一交易日同一池子）")
@@ -360,6 +403,7 @@ def main() -> int:
                     "bank_survivor": bs, "bank_killed": bk,
                     "by_reason": {k: desc(v) for k, v in buckets.items() if len(v) >= 30}},
         "turnover": turnover,
+        "segments": segs,
         "pool": {"avg_total": float(np.mean([c["n_pool"] for c in cache])),
                  "avg_surv": float(np.mean([c["n_surv"] for c in cache])),
                  "last_kill_reasons": last["kill_reasons"]},
