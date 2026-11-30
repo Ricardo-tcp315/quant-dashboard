@@ -30,8 +30,11 @@ permissions:
   id-token: write
 
 concurrency:
-  # 按 cron 分组建队列：三次抓价互不取消，也不去打断收盘那次的重算
-  group: ${{ github.workflow }}-${{ github.event.schedule || 'manual' }}
+  # 按「时段」分组建队列，而不是按「手动/定时」分。
+  # 因为现在四个时点全靠外部定时器 dispatch，如果都归到 'manual' 一组，
+  # 10:20 那次一慢，后面的 11:40 和 15:35 就得排队 —— 收盘任务能拖到收盘一小时后。
+  # 按时段分开之后，各跑各的；同一时段重复触发才排队。
+  group: ${{ github.workflow }}-${{ inputs.slot || github.event.schedule || 'manual' }}
   cancel-in-progress: false
 
 jobs:
