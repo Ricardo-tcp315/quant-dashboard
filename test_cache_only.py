@@ -216,6 +216,28 @@ def main():
     r = D.load_index(cfg, days=250)
     check("从缓存返回 250 行", len(r) == 250, f"{len(r)} 行")
 
+    # ------------------------------------- 11. 收盘用的 TTL=0 必须真能强制重抓
+    # 这条在 CI 里是 workflow 的 env（QUANT_CACHE_TTL_HOURS=0）。容易踩的坑：
+    # DEFAULT_TTL_HOURS 是「导入时读环境变量」的模块常量，运行时改 os.environ 没用。
+    # 所以必须用子进程验证，否则测出来的结论和线上行为不是一回事。
+    print("\n[11] 收盘 · TTL=0 强制重抓（子进程，模拟 CI 的 env）")
+    import subprocess
+    code = (
+        "import os,sys,tempfile,time\n"
+        "sys.path.insert(0, %r)\n"
+        "import pandas as pd, src.data as D\n"
+        "print('TTL', D.DEFAULT_TTL_HOURS)\n"
+        "p = os.path.join(tempfile.mkdtemp(), 'x.csv')\n"
+        "pd.DataFrame({'date':['2026-11-27'],'close':[1.0]}).to_csv(p, index=False)\n"
+        "print('fresh', D._cache_fresh(p, D.DEFAULT_TTL_HOURS))\n"
+    ) % os.path.dirname(os.path.abspath(__file__))
+    env = dict(os.environ, QUANT_CACHE_TTL_HOURS="0")
+    env.pop(D._CACHE_ONLY_ENV, None)
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env)
+    out = r.stdout
+    check("TTL 读成 0", "TTL 0.0" in out, out.strip().replace("\n", " / "))
+    check("刚写的缓存也判为不新鲜", "fresh False" in out)
+
     os.environ.pop(D._CACHE_ONLY_ENV, None)
 
     print("\n" + "=" * 58)
