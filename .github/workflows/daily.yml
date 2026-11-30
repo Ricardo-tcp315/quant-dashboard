@@ -14,7 +14,15 @@ on:
     - cron: "20 2 * * 1-5"    # 10:20 北京
     - cron: "40 3 * * 1-5"    # 11:40 北京
     - cron: "35 7 * * 1-5"    # 15:35 北京
-  workflow_dispatch: {}       # 手动触发，按"收盘后全量"处理
+  workflow_dispatch:
+    # 手动/外部定时器触发时，用 slot 指定"当作哪个时段"，语义与 cron 完全一致。
+    # 这样就算 GitHub 自己的定时器不响，也能用本机 crontab 或 WorkBuddy 自动化补位。
+    inputs:
+      slot:
+        description: "当作哪个时段跑"
+        type: choice
+        options: [close, intraday, preopen]
+        default: close
 
 permissions:
   contents: write
@@ -29,7 +37,10 @@ concurrency:
 jobs:
   # ------------------------------------------------------------------ 收盘后全量
   run:
-    if: github.event.schedule != '55 0 * * 1-5' && github.event.schedule != '20 2 * * 1-5' && github.event.schedule != '40 3 * * 1-5'
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.slot != 'intraday' && inputs.slot != 'preopen')
+      || (github.event_name == 'schedule' && github.event.schedule != '55 0 * * 1-5'
+          && github.event.schedule != '20 2 * * 1-5' && github.event.schedule != '40 3 * * 1-5')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     environment:
@@ -148,7 +159,10 @@ jobs:
 
   # ------------------------------------------------------------ 盘中两次：只刷现价
   intraday:
-    if: github.event.schedule == '20 2 * * 1-5' || github.event.schedule == '40 3 * * 1-5'
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.slot == 'intraday')
+      || (github.event_name == 'schedule' && (github.event.schedule == '20 2 * * 1-5'
+          || github.event.schedule == '40 3 * * 1-5'))
     runs-on: ubuntu-latest
     timeout-minutes: 40
     # 两次盘中抓价共用一个组：慢的时候（新浪限速会拖到二三十分钟）后一次直接把前一次
@@ -202,7 +216,9 @@ jobs:
 
   # ---------------------------------------------------------------- 开盘前提醒
   preopen:
-    if: github.event.schedule == '55 0 * * 1-5'
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.slot == 'preopen')
+      || (github.event_name == 'schedule' && github.event.schedule == '55 0 * * 1-5')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
