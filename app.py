@@ -15,7 +15,9 @@ import os
 import sys
 import threading
 import time
+from datetime import datetime
 import traceback
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -45,6 +47,18 @@ LOCK = threading.Lock()
 
 
 OVERRIDE = os.path.join(ROOT, "config.local.yaml")
+
+
+def _now_cn() -> str:
+    """北京时间字符串。
+
+    GitHub 的 runner 是 UTC，直接用 time.strftime 会让页面写「数据更新于 06:04」——
+    人在下午两点看到这个，只会觉得页面坏了。所有给人看的时间都必须换算到东八区。
+    """
+    try:
+        return datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return time.strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _merge(base: dict, ov: dict) -> dict:
@@ -121,7 +135,7 @@ def load_all(progress=None) -> dict:
 
     return {"cfg": cfg, "uni": uni, "names": names, "quotes": quotes,
             "hist": hist, "raw": raw, "comp": comp, "idx": idx, "snap": snap,
-            "loaded_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+            "loaded_at": _now_cn()}
 
 
 def ensure_loaded():
