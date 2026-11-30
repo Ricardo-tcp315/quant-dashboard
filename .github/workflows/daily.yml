@@ -106,20 +106,6 @@ jobs:
           WECOM_SECRET: ${{ secrets.WECOM_SECRET }}
         run: python notify.py
 
-      - name: 提交账本
-        run: |
-          git config user.name  "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -A data
-          [ -f output/notify.json ] && git add output/notify.json || true
-          [ -f portfolio.json ] && git add portfolio.json || true
-          if git diff --staged --quiet; then
-            echo "账本无变化，跳过提交"
-          else
-            git commit -m "chore: 账本 $(date -u +%Y-%m-%d)"
-            git push
-          fi
-
       - name: 配置 Pages
         uses: actions/configure-pages@v5
 
@@ -131,6 +117,27 @@ jobs:
       - name: 部署到 GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+      # 提交账本放在最后，且容忍冲突：
+      # 账本是「重算的产物」，丢了下次重算还能复现（replay 是确定性的）；
+      # 页面发布却等不起 —— 有一次就是因为这一步 push 被拒，后面 deploy 全没跑，
+      # 微信推了新价、网页还是旧的。宁可账本晚一天提交，也不能挡住发版。
+      - name: 提交账本（放在发版之后，冲突不阻塞）
+        continue-on-error: true
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A data
+          [ -f output/notify.json ] && git add output/notify.json || true
+          [ -f portfolio.json ] && git add portfolio.json || true
+          if git diff --staged --quiet; then
+            echo "账本无变化，跳过提交"
+            exit 0
+          fi
+          git commit -m "chore: 账本 $(date -u +%Y-%m-%d)"
+          # 手工往仓库推过东西时（比如临时改文案），本地分支会落后 → 先 rebase 再推
+          git pull --rebase --autostash origin "${GITHUB_REF_NAME:-main}" || true
+          git push || echo "账本推送失败，下次重算会覆盖，不影响页面"
 
   # ------------------------------------------------------------ 盘中两次：只刷现价
   intraday:
