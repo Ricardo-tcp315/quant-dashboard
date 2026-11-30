@@ -83,7 +83,8 @@ def load_all(progress=None) -> dict:
     uni = uni.drop(columns=["name"]).merge(rt, on="symbol", how="inner")
     uni = uni.drop_duplicates("symbol").sort_values("amount", ascending=False).reset_index(drop=True)
     names = dict(zip(uni["symbol"], uni["name"]))
-    quotes = {r.symbol: {"name": r.name, "price": float(r.price), "pct": float(r.pct)}
+    quotes = {r.symbol: {"name": r.name, "price": float(r.price), "pct": float(r.pct),
+                         "date": str(getattr(r, "date", "")), "time": str(getattr(r, "time", ""))}
               for r in uni.itertuples(index=False)}
 
     say("加载后复权日线")
@@ -176,10 +177,7 @@ def build_view(mode: str = "paper") -> dict:
     regime = snap["regime"] or {}
 
     top_k = int(cfg["strategy"]["top_k"])
-    picks = recs.head(top_k)
-    # 观察池比交易池宽：展示用，不参与下单。小资金时"买得起"的那几只
-    # 往往排在评分 10 名以后，只显示前 5 会让人误以为没得选。
-    watch = recs.head(max(top_k, 12))
+    # picks/watch 在拿到相关系数之后再定（见下方「选股去重」）
 
     # ---- 模拟盘 ----
     ps = paper_state()
@@ -197,6 +195,45 @@ def build_view(mode: str = "paper") -> dict:
         port.data["initial_cash"] = ps["summary"]["initial"]
     port.mark({r.code: float(r.price) for r in recs.itertuples(index=False)})
     summ = port.summary()
+
+    # ---- 选股去重：分数高的是"最像"，但两只 0.9 相关的票其实是同一个赌注 ----
+    # 扩池到 300 只后，评分前 10 仍被银行占满（低波动 + 稳步上涨正是银行的形态）。
+    # 所以在"照分数往下走"时，跳过与已选/已持仓高度相关的标的，让 2 个仓位真的是 2 个赌注。
+    # 阈值取 0.85：只拦"几乎同一条曲线"，0.70 会在同行业里误杀（实测有害）。
+    _hist = S.get("hist") or {}
+    _anchor_syms = [_sym(p["code"]) for p in port.positions]
+    _corr = corr_matrix(_hist, snap["asof"], list(recs["symbol"]) + _anchor_syms) \
+        if _hist and len(recs) else None
+    _div_on = bool((cfg.get("strategy") or {}).get("diversify", True))
+    _div_corr = float((cfg.get("strategy") or {}).get("diversify_max_corr", 0.85))
+    _div_log = []
+
+    def _pick(n: int, anchors: list[str]) -> pd.DataFrame:
+        chosen: list[str] = []
+        for r in recs.itertuples(index=False):
+            if len(chosen) >= n:
+                break
+            if _div_on and _corr is not None and not _corr.empty:
+                worst, worst_s = 0.0, ""
+                for o in chosen + anchors:
+                    if o == r.symbol:      # 自己和自己当然相关 1.0，那不是"重复下注"
+                        continue
+                    if r.symbol in _corr.index and o in _corr.index:
+                        v = float(_corr.at[r.symbol, o])
+                        if v > worst:
+                            worst, worst_s = v, o
+                if worst > _div_corr:
+                    _div_log.append({"code": r.code, "name": r.name,
+                                     "with": (S.get("names") or {}).get(worst_s, worst_s),
+                                     "corr": round(worst, 2)})
+                    continue
+            chosen.append(r.symbol)
+        return recs[recs["symbol"].isin(chosen)].head(n)
+
+    picks = _pick(top_k, _anchor_syms)
+    # 观察池比交易池宽：展示用，不参与下单。小资金时"买得起"的那几只
+    # 往往排在评分 10 名以后，只显示前 5 会让人误以为没得选。
+    watch = _pick(max(top_k, 12), _anchor_syms)
 
     # ---- 今日清单（对模拟盘持仓 + 今日信号做决策） ----
     keep_codes = set(recs.head(top_k * 2)["code"])
@@ -246,18 +283,34 @@ def build_view(mode: str = "paper") -> dict:
     # ---- 排除法体检（影子模式：只记录，不改下单） ----
     # 打分决定「谁更像」，排除法决定「谁根本不可能」。两者结论不一致的地方，
     # 才是最值得看的地方 —— 先观察，不急着让裁判上场。
-    _watch_codes = [str(c) for c in recs.head(max(top_k, 12))["code"]]
-    _hist = S.get("hist") or {}
-    _anchor_syms = [_sym(p["code"]) for p in port.positions]
-    _corr = corr_matrix(_hist, snap["asof"], list(feat_idx.index) + _anchor_syms) \
-        if _hist and _anchor_syms else None
+    _watch_codes = [str(c) for c in watch["code"]]
     elim = shadow_table(feat_idx, _watch_codes, _per, cfg,
                         {r.symbol: r.name for r in recs.itertuples(index=False)},
                         corr=_corr, anchors=_anchor_syms)
     _elim_by_code = {str(x["code"]): x for x in elim["picks_checked"]}
 
+    # ---- 日期的唯一口径 ----
+    # data_date  = 决策基准日（日 K 最后一天，所有评分/止损/买卖价都基于它）
+    # quote_date = 盘口快照日期（可能比 data_date 新，比如盘中日 K 还没落库）
+    # 两者不同时必须显式告诉人，绝不能把盘中价塞进「昨收算出来的计划」里。
+    data_date = str(snap.get("data_date") or snap["asof"])[:10]
+    _qd = sorted({str(v.get("date") or "")[:10] for v in (S.get("quotes") or {}).values()} - {""})
+    quote_date = _qd[-1] if _qd else None
+    lag_days = 0
+    if quote_date and quote_date > data_date:
+        # 按交易日数，不按自然日：周五收盘 → 周一盘中 应该算"落后 1 个交易日"，不是 3 天
+        lag_days = int(np.busday_count(data_date, quote_date))
+
     return {
         "asof": snap["asof"],
+        "data_date": data_date,
+        "index_name": {"000300": "沪深300", "000905": "中证500",
+                       "000906": "中证800", "000001": "上证指数"}.get(
+                           str((cfg.get("data") or {}).get("index", "")), "指数"),
+        "quote_date": quote_date,
+        "data_lag_days": int(lag_days),
+        "dropped_stale": int(snap.get("dropped_stale") or 0),
+        "diversify_skipped": _div_log[:6],
         "loaded_at": S.get("loaded_at"),
         "regime": regime,
         "account": summ,

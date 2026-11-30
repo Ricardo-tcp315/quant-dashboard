@@ -136,12 +136,15 @@ body.static #btnRefresh,body.static #btnReplay{display:none}
 body.static input[type=range]{pointer-events:none;opacity:.55}
 body.static #btnSave{display:none}
 #static-note{font-size:11.5px;color:#6b7688;margin-right:2px}
+.lagwarn{margin:0 0 14px;padding:11px 14px;border-radius:10px;font-size:12.5px;line-height:1.6;
+  background:#fff8e6;border:1px solid #f0d48a;color:#7a5b0e}
 </style>
 </head>
 <body>
 <header>
   <div class="logo">A股量化控制台</div>
-  <div class="badge"><span class="dot" id="dot"></span>数据 <b id="asof">--</b></div>
+  <div class="badge"><span class="dot" id="dot"></span>决策基准 <b id="asof">--</b> 收盘</div>
+  <div class="badge" id="quote-badge" style="display:none">行情 <b id="quote-asof">--</b></div>
   <div class="badge">大盘 <b id="regime">--</b> · 建议仓位 <b id="expo">--</b></div>
   <div class="badge" id="audit-badge" title="把检查日之后的行情全部篡改，看历史决策是否变化">自检 <b id="audit">--</b></div>
   <div class="spacer"></div>
@@ -151,6 +154,7 @@ body.static #btnSave{display:none}
 </header>
 
 <div class="wrap">
+  <div id="lag-warn" class="lagwarn" style="display:none"></div>
   <div class="kpis">
     <div class="kpi"><div class="kv num" id="k-asset">--</div><div class="kl">模拟盘总资产</div></div>
     <div class="kpi"><div class="kv num" id="k-ret">--</div><div class="kl">累计收益（含浮动）</div></div>
@@ -200,7 +204,7 @@ body.static #btnSave{display:none}
       <div class="scroll" style="max-height:260px">
         <table><thead><tr>
           <th>代码</th><th>名称</th><th class="r">股数</th><th class="r">成本</th>
-          <th class="r">现价</th><th class="r">浮动盈亏</th><th class="r">止损</th>
+          <th class="r">收盘价</th><th class="r">浮动盈亏</th><th class="r">止损</th>
         </tr></thead><tbody id="pos-body"></tbody></table>
       </div>
     </div>
@@ -210,7 +214,7 @@ body.static #btnSave{display:none}
       <h2>今日候选 <span class="tag" id="pick-tag">--</span></h2>
       <div class="scroll" style="max-height:540px">
         <table><thead><tr>
-          <th>#</th><th>名称</th><th class="r">现价</th><th class="r">评分</th>
+          <th>#</th><th>名称</th><th class="r">收盘价</th><th class="r">评分</th>
           <th>风险</th><th class="r">20日概率</th><th>排除法</th>
         </tr></thead><tbody id="pick-body"></tbody></table>
       </div>
@@ -279,7 +283,22 @@ async function fetchView(){
 }
 
 function render(v){
-  $('#asof').textContent = v.asof || '--';
+  // 决策用的那一天 ≠ 行情最新那一天时，必须把两个日期都摆出来
+  const dDate = v.data_date || v.asof || '--';
+  const qDate = v.quote_date || '';
+  const lag = v.data_lag_days || 0;
+  $('#asof').textContent = dDate;
+  $('#quote-asof').textContent = qDate + (v.quote_date && lag ? '（盘中）' : '');
+  $('#quote-badge').style.display = (qDate && lag) ? '' : 'none';
+  const lw = $('#lag-warn');
+  if(lag){
+    lw.style.display = '';
+    lw.innerHTML = '<b>数据停在 ' + dDate + ' 收盘，行情已到 ' + qDate + '。</b>'
+      + '页面上所有价格、评分、止损价都是 <b>' + dDate + '</b> 的收盘价；'
+      + '盘口价另列在「实时」一栏，仅作参考，<b>不参与任何计算</b>。'
+      + '明天的买卖按 ' + dDate + ' 收盘的结论执行，今天的涨跌不在其中。'
+      + (v.dropped_stale ? '　另有 ' + v.dropped_stale + ' 只因行情停更被剔除。' : '');
+  } else { lw.style.display = 'none'; }
   const rg = v.regime || {};
   $('#regime').textContent = rg.regime || '--';
   $('#expo').textContent = rg.factor!=null ? Math.round(rg.factor*100)+'%' : '--';
@@ -333,20 +352,24 @@ function render(v){
   const act = [];
   sells.forEach(s => act.push({k:'sell',
     t:`卖出 ${s.name}<span class="cd">${s.code}</span>`,
-    m:`${s.shares} 股 · 现价 ${fmt(s.price,2)} · ${s.reason}`,
+    m:`${s.shares} 股 · 收盘 ${fmt(s.price,2)} · ${s.reason}`,
     a:`${sign(s.ret)}%`, ac:pctc(s.ret)}));
   buys.forEach(b => act.push({k:'buy',
     t:`买入 ${b.name}<span class="cd">${b.code}</span>`,
     m:`${b.shares} 股 · 限价 ≤ ${fmt(b.buy_max,2)} · 止损 ${fmt(b.stop,2)} · 计划持有 ${b.days} 日`,
     a:'约 ¥' + fmt(b.amount), ac:'up'}));
   $('#doit-tag').textContent = act.length ? act.length + ' 条' : '无需操作';
+  // 数据日不是今天时，标题里的"今天"要改成具体日期，否则等于骗人
+  if(lag){
+    document.querySelector('.doit h2').childNodes[0].nodeValue = '按 ' + dDate + ' 收盘照做 ';
+  }
   $('#doit-list').innerHTML = act.length
     ? act.map((r,i)=>`<div class="doit-row"><div class="doit-no ${r.k}">${i+1}</div>
         <div class="doit-body"><div class="doit-act">${r.t}</div><div class="doit-meta">${r.m}</div></div>
         <div class="doit-amt ${r.ac}">${r.a}</div></div>`).join('')
     : `<div class="doit-row"><div class="doit-no none">✓</div>
-        <div class="doit-body"><div class="doit-act">今天不用动</div>
-        <div class="doit-meta">持仓数与目标一致，没有到期的、也没有触发止损的。明天收盘后再看。</div></div></div>`;
+        <div class="doit-body"><div class="doit-act">不用动</div>
+        <div class="doit-meta">持仓数与目标一致，没有到期的、也没有触发止损的。下一个交易日收盘后再看。</div></div></div>`;
 
   // 候选
   const watch = (v.watch && v.watch.length) ? v.watch : (v.picks||[]);

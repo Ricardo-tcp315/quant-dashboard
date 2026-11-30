@@ -2,81 +2,81 @@
   "cutoffs": [
     {
       "cutoff": "2024-12-31",
-      "trades": 13,
+      "trades": 15,
       "trades_identical": true,
       "signal_identical": true,
       "top": [
-        "601398",
         "600919",
-        "601988",
-        "601939"
+        "601398",
+        "600926",
+        "002602"
       ],
-      "secs": 10.4
+      "secs": 24.8
     },
     {
       "cutoff": "2025-03-31",
-      "trades": 25,
+      "trades": 33,
       "trades_identical": true,
       "signal_identical": true,
       "top": [
-        "601229",
-        "601916",
-        "601988",
-        "601939"
+        "600988",
+        "601717",
+        "601899",
+        "002648"
       ],
-      "secs": 11.3
+      "secs": 27.0
     },
     {
       "cutoff": "2025-06-30",
-      "trades": 38,
+      "trades": 50,
       "trades_identical": true,
       "signal_identical": true,
       "top": [
-        "601916",
-        "600016",
-        "600039",
-        "603993"
+        "600967",
+        "002602",
+        "603993",
+        "601916"
       ],
-      "secs": 12.2
+      "secs": 30.6
     },
     {
       "cutoff": "2025-09-30",
-      "trades": 62,
+      "trades": 82,
       "trades_identical": true,
       "signal_identical": true,
       "top": [
-        "000630",
-        "601618",
-        "000157",
-        "601727"
+        "002202",
+        "601615",
+        "000021",
+        "600884"
       ],
-      "secs": 13.5
+      "secs": 33.3
     },
     {
       "cutoff": "2026-03-31",
-      "trades": 95,
+      "trades": 133,
       "trades_identical": true,
       "signal_identical": true,
       "top": [
-        "003816",
         "601998",
+        "003816",
         "601988",
-        "600015"
+        "601939"
       ],
-      "secs": 15.3
+      "secs": 39.2
     },
     {
       "cutoff": "2026-06-30",
-      "trades": 116,
+      "trades": 156,
       "trades_identical": true,
       "signal_identical": true,
       "top": [
-        "601901",
-        "601377",
-        "601878",
-        "600061"
+        "000783",
+        "600909",
+        "600999",
+        "000776"
       ],
-      "secs": 16.9
+      "secs": 42.4
     }
   ],
   "passed": true,

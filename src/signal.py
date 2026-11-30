@@ -59,8 +59,54 @@ def snapshot(prepared: dict, idx_df: pd.DataFrame, cfg: dict, asof=None,
 
     → dict(asof, rows=DataFrame(index=symbol), regime=dict, trade_dates=list)
     """
-    rows, meta, stale, hist_up = {}, {}, {}, {}
+    rows, meta, stale, hist_up, bars = {}, {}, {}, {}, {}
+
+    # ---- 先定「评估基准日」，再逐只对齐 ----
+    # 以前 asof=None 时直接拿 prepared 里第一只股票的最后一根 K 线当日期：
+    #   ① dict 顺序是随机的，那只有停牌，整个系统就认为「今天是那一天」；
+    #   ② 每只票的 gap 硬写成 0，于是「行情停更多少天」这条硬约束在实盘路径永远不触发。
+    # 结果是：页头写着某个日期，价格却是另一个日期的盘口价，两个日期混在一行里。
     asof64 = pd.Timestamp(asof).to_datetime64() if asof is not None else None
+
+    def _last_date(item) -> pd.Timestamp | None:
+        if isinstance(item, tuple):
+            dv, _ = item
+            if asof64 is None:
+                return pd.Timestamp(dv[-1]) if len(dv) else None
+            k = int(np.searchsorted(dv, asof64, side="right")) - 1
+            return pd.Timestamp(dv[k]) if k >= 0 else None
+        d = _cut(item, asof)
+        return pd.Timestamp(d["date"].iloc[-1]) if len(d) else None
+
+    bar_dates = {s: _last_date(it) for s, it in prepared.items()}
+    bar_dates = {s: d for s, d in bar_dates.items() if d is not None}
+
+    # 交易日历：优先用指数（不受个股停牌影响），没有就退化到个股日期并集
+    if idx_df is not None and len(idx_df):
+        cal = np.sort(pd.to_datetime(_cut(idx_df, asof)["date"]).values.astype("datetime64[D]"))
+    else:
+        cal = np.array([], dtype="datetime64[D]")
+    max_bar = max(bar_dates.values()) if bar_dates else None
+
+    if asof is not None:
+        ref = pd.Timestamp(asof)
+    else:
+        # 实盘：基准日 = 指数最后一根 K 线 与 个股最新 K 线 的较晚者（谁新用谁，但绝不取随机一只）
+        idx_last = pd.Timestamp(cal[-1]) if len(cal) else None
+        cands = [x for x in (idx_last, max_bar) if x is not None]
+        ref = max(cands) if cands else None
+    if ref is None:
+        return {"asof": "", "rows": pd.DataFrame(), "regime": {}, "trade_dates": []}
+
+    if not len(cal):
+        cal = np.sort(np.array([np.datetime64(x, "D") for x in bar_dates.values()]))
+
+    def _gap_td(d0: pd.Timestamp) -> int:
+        """d0 之后到基准日之间隔了几个交易日（0 = 基准日当天有 K 线）。"""
+        a = np.searchsorted(cal, np.datetime64(d0.date(), "D"), side="right")
+        b = np.searchsorted(cal, np.datetime64(ref.date(), "D"), side="right")
+        return int(max(0, b - a))
+
     for s, item in prepared.items():
         if isinstance(item, tuple):
             dv, d = item
@@ -69,7 +115,7 @@ def snapshot(prepared: dict, idx_df: pd.DataFrame, cfg: dict, asof=None,
             if k < 69:
                 continue
             r = d.iloc[k]
-            gap = 0 if asof64 is None else int((pd.Timestamp(asof) - pd.Timestamp(dv[k])).days)
+            bar = pd.Timestamp(dv[k])
         else:
             d = _cut(item, asof)
             if len(d) < 70:
@@ -78,27 +124,41 @@ def snapshot(prepared: dict, idx_df: pd.DataFrame, cfg: dict, asof=None,
             if rr is None:
                 continue
             r = rr
-            gap = 0 if asof is None else int(
-                (pd.Timestamp(asof) - pd.Timestamp(d["date"].iloc[-1])).days)
+            bar = pd.Timestamp(d["date"].iloc[-1])
         rows[s] = r
-        stale[s] = gap
+        bars[s] = bar
+        stale[s] = _gap_td(bar)
         if with_prob:
             hist_up[s] = (d, k) if isinstance(item, tuple) else (d, len(d) - 1)
 
     if not rows:
-        return {"asof": str(asof), "rows": pd.DataFrame(), "regime": {}, "trade_dates": []}
+        return {"asof": str(ref.date()), "rows": pd.DataFrame(), "regime": {},
+                "trade_dates": [], "data_date": str(ref.date())}
 
     feat = pd.DataFrame(rows).T.astype(float)
     feat["stale_days"] = pd.Series(stale)
+    feat["bar_date"] = pd.Series({s: str(b.date()) for s, b in bars.items()})
+
+    # ---- 数据陈旧的一律剔除，不参与评分、不下单 ----
+    # 以前「抓取失败就用旧缓存」是静默的：停牌/接口挂了，旧价照样当今日价用。
+    # 现在超过 max_stale_days 个交易日没有新 K 线的，直接出局，并记录剔除了几只。
+    max_stale = int((cfg.get("universe") or {}).get("max_stale_days", 5) or 5)
+    n_stale = int((feat["stale_days"] > max_stale).sum())
+    if n_stale:
+        feat = feat[feat["stale_days"] <= max_stale]
+    if len(feat) == 0:
+        return {"asof": str(ref.date()), "rows": pd.DataFrame(), "regime": {},
+                "trade_dates": [], "dropped_stale": n_stale, "data_date": str(ref.date())}
 
     # point-in-time 选池：价格上限（可选）+ 截至 asof 的 20 日均成交额前 N
     feat = select_pool(feat, cfg).copy()
     if len(feat) == 0:
-        return {"asof": str(asof), "rows": pd.DataFrame(), "regime": {}, "trade_dates": []}
+        return {"asof": str(ref.date()), "rows": pd.DataFrame(), "regime": {},
+                "trade_dates": [], "dropped_stale": n_stale, "data_date": str(ref.date())}
 
     feat["score"] = score_frame(feat, cfg["strategy"]["weights"])
 
-    # 概率只对评分前列算：全量算 289 只没有意义，也拖慢回放
+    # 概率只对评分前列算：全量算几百只没有意义，也拖慢回放
     if with_prob:
         top = feat["score"].sort_values(ascending=False).head(prob_top).index
         for s in top:
@@ -108,17 +168,22 @@ def snapshot(prepared: dict, idx_df: pd.DataFrame, cfg: dict, asof=None,
             meta[s] = prob_up(d.iloc[:k + 1], cfg["probability"]["horizons"],
                               cfg["probability"]["min_sample"])
 
-    # 名称与现价：实盘用实时行情，回放用当日收盘价
+    # 名称与价格：**价格必须与评估基准日同期**。
+    # 以前的写法是「有盘口价就用盘口价」——盘中跑一次，页面上价格是今天的实时价，
+    # 而评分、止损、买入上限全是上一交易日收盘算出来的，两个日期混在同一行里。
+    # 现在只有盘口日期 == 基准日 才采用盘口价（此时它就是当日收盘价），
+    # 否则一律用基准日的不复权收盘价；盘口价另存 live_price，只作展示参考。
     out = []
     for s, r in feat.iterrows():
         q = (quotes or {}).get(s, {})
-        # 没有实时报价时（离线/静态构建/接口抖动），必须退回**不复权价**。
-        # 直接退回 r["close"] 是后复权价，兴业银行会显示成 118 元 —— 这个坑踩过一次。
-        _p = q.get("price")
-        if not _p:
-            _rc = r.get("raw_close")
-            _p = float(_rc) if _rc is not None and pd.notna(_rc) else float(r["close"])
-        price = float(_p)
+        qd = str(q.get("date") or "")[:10]
+        bd = str(r.get("bar_date") or str(ref.date()))[:10]
+        same_day = bool(q.get("price")) and qd == bd
+        # 没有同期报价时，必须退回**不复权价**。直接退回 r["close"] 是后复权价，
+        # 兴业银行会显示成 118 元 —— 这个坑踩过一次。
+        _rc = r.get("raw_close")
+        close_px = float(_rc) if _rc is not None and pd.notna(_rc) else float(r["close"])
+        price = float(q["price"]) if same_day else close_px
         lvl, rsc = risk_level(r, cfg)
         pr = meta.get(s, {})
         h = cfg["probability"]["horizons"]
@@ -127,8 +192,12 @@ def snapshot(prepared: dict, idx_df: pd.DataFrame, cfg: dict, asof=None,
             "code": s[2:] if len(s) > 2 else s,
             "name": q.get("name") or (names or {}).get(s, ""),
             "price": price,
+            "price_date": bd,
+            "price_src": "quote" if same_day else "close",
+            "live_price": float(q["price"]) if q.get("price") else None,
+            "quote_date": qd or None,
             "close": float(r["close"]),
-            "pct": float(q.get("pct") or 0.0),
+            "pct": float(q.get("pct") or 0.0) if same_day else 0.0,
             "score": float(r["score"]),
             "risk_level": lvl,
             "risk_score": int(rsc),
@@ -148,20 +217,15 @@ def snapshot(prepared: dict, idx_df: pd.DataFrame, cfg: dict, asof=None,
     ix = _cut(idx_df, asof) if idx_df is not None else None
     regime = market_regime(ix, cfg) if ix is not None and len(ix) >= 61 else {}
 
-    first = next(iter(prepared.values()))
-    if isinstance(first, tuple):
-        dv0 = first[0]
-        k0 = len(dv0) - 1 if asof64 is None else int(np.searchsorted(dv0, asof64, side="right")) - 1
-        tdates = [str(x)[:10] for x in dv0[:max(k0 + 1, 0)]]
-        last_date = str(pd.Timestamp(dv0[k0]).date()) if k0 >= 0 else ""
-    else:
-        cut0 = _cut(first, asof)
-        tdates = [str(x)[:10] for x in cut0["date"].tolist()]
-        last_date = str(cut0["date"].iloc[-1])[:10] if len(cut0) else ""
+    # 交易日序列：以基准日为准，不再随机取 prepared 里的第一只
+    tdates = [str(x)[:10] for x in cal if x <= np.datetime64(ref.date(), "D")]
+    last_date = str(ref.date())
 
     return {
-        "asof": str(pd.Timestamp(asof).date()) if asof is not None else last_date,
+        "asof": last_date,
+        "data_date": last_date,
         "rows": df,
         "regime": regime,
         "trade_dates": tdates,
+        "dropped_stale": n_stale,
     }

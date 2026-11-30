@@ -59,6 +59,12 @@ def load_view() -> dict:
 def _from_view(v: dict) -> dict:
     return {
         "asof": v.get("asof"),
+        "data_date": v.get("data_date") or v.get("asof"),
+        "quote_date": v.get("quote_date"),
+        "data_lag_days": v.get("data_lag_days") or 0,
+        "dropped_stale": v.get("dropped_stale") or 0,
+        "diversify_skipped": v.get("diversify_skipped") or [],
+        "index_name": v.get("index_name") or "指数",
         "regime": v.get("regime") or {},
         "account": v.get("account") or {},
         "positions": v.get("paper_positions") or [],
@@ -98,6 +104,8 @@ def compose(v: dict, preopen: bool = False) -> tuple[str, str]:
     preopen=True 用于开盘前那次提醒：正文一样，但要说清「今天开盘执行」。
     """
     asof = str(v.get("asof") or "")[:10]
+    data_date = str(v.get("data_date") or asof)[:10]
+    lag = int(v.get("data_lag_days") or 0)
     regime = v.get("regime") or {}
     acc = v.get("account") or {}
     pos = v.get("positions") or []
@@ -119,9 +127,11 @@ def compose(v: dict, preopen: bool = False) -> tuple[str, str]:
 
     # 标题：日期 + 动作数，一眼知道今天要不要点开
     if sells or buys:
-        title = f"{asof[5:]} 今日 {len(sells)} 卖 {len(buys)} 买"
+        tail = f"{len(sells)} 卖 {len(buys)} 买"
     else:
-        title = f"{asof[5:]} 今天不用动"
+        tail = "不用动"
+    # 数据日 ≠ 今天时必须点明是"哪天的数据"，否则标题写今天、内容是上周五的价
+    title = f"{data_date[5:]} 数据 · {tail}" if lag > 0 else f"{asof[5:]} {tail}"
     if preopen:
         title = "开盘前 · " + title
 
@@ -130,8 +140,15 @@ def compose(v: dict, preopen: bool = False) -> tuple[str, str]:
         L.append("**今天 9:30 开盘照这条做**，别等午后")
         L.append("")
     rg = regime.get("regime") or "—"
-    L.append(f"**{asof}** · 沪深300 **{rg}** · 目标仓位 {int(round(float(regime.get('factor') or 0) * 100))}%")
+    L.append(f"**{data_date} 收盘** · {v.get('index_name') or '指数'} **{rg}** · "
+             f"目标仓位 {int(round(float(regime.get('factor') or 0) * 100))}%")
     L.append("")
+    # 日期必须说清楚：日K停在哪天，盘口走到哪天。两个日期混着看，人会把旧价当新价。
+    if lag > 0:
+        _when = "今天开盘执行" if preopen else "下一交易日开盘执行"
+        L.append(f"> ⚠️ 日K只到 **{data_date}**，行情已到 {v.get('quote_date')}。"
+                 f"这条指令按 {data_date} 收盘算，{_when}；之后的涨跌不在计算里。")
+        L.append("")
     L.append(f"账户 **¥{_num(total)}**（{_pct(ret)}）｜持仓 {len(pos)} 只"
              + (f"｜现金 ¥{_num(acc.get('cash'))}" if acc.get("cash") is not None else ""))
     L.append("")
@@ -168,7 +185,7 @@ def compose(v: dict, preopen: bool = False) -> tuple[str, str]:
             L.append("（其余持仓今天全部卖出，见上）")
         for p in held:
             L.append(f"- **{p.get('name','')} {p.get('code','')}** {p.get('shares','')} 股 "
-                     f"成本 {_num(p.get('cost'), 3)} 现价 {_num(p.get('price'), 3)} "
+                     f"成本 {_num(p.get('cost'), 3)} 收盘 {_num(p.get('price'), 3)} "
                      f"{_pct(p.get('ret'))}｜止损 {_num(p.get('stop'))}")
 
     watch = v.get("watch") or []

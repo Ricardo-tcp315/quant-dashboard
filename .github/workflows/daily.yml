@@ -24,8 +24,8 @@ jobs:
     # 收盘后那次（以及手动触发）走全量：抓数据 → 重算账本 → 推微信 → 发页面
     if: github.event.schedule != '55 0 * * 1-5'
     runs-on: ubuntu-latest
-    # 首次没有缓存时要抓 289 只股票 × 4.6 年日线 + 23 个季度财报，给足时间
-    timeout-minutes: 60
+    # 首次没有缓存时要抓 800 只股票 × 4.6 年日线 + 财报，给足时间
+    timeout-minutes: 90
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -39,14 +39,17 @@ jobs:
         with:
           python-version: "3.11"
 
-      # 行情缓存只做「兜底」：key 固定，第一次跑完存下来，之后每次恢复同一份。
-      # 不设 QUANT_CACHE_TTL_HOURS，默认 6 小时过期 → 每次仍会重抓最新数据；
-      # 一旦新浪接口抖动、抓取失败，data.py 会回退到这份缓存，不至于当天开天窗。
-      - name: 恢复行情缓存（兜底用）
+      # 行情缓存：key 带 run_id，每次跑完存一份新快照，restore-keys 取最近一份打底。
+      # 以前 key 写死 mkt-v1，actions/cache 的 key 不可变 —— 第一次存下什么就永远是那份，
+      # 股票池从 289 只扩到 800 只后，老缓存里根本没有新增的票，只能全量重抓。
+      # v2 = 中证800 时代。
+      - name: 恢复行情缓存（打底用）
         uses: actions/cache@v4
         with:
           path: cache
-          key: mkt-v1
+          key: mkt-v2-${{ github.run_id }}
+          restore-keys: |
+            mkt-v2-
 
       - name: 安装依赖
         run: |
