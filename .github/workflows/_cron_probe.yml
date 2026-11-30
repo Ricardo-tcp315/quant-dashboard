@@ -1,0 +1,19 @@
+name: cron 探针（临时，验证 schedule 是否能触发）
+
+# 只做一件事：被定时器叫醒时打一行时间。验证完就删。
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch: {}
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: 打点
+        run: |
+          echo "probe fired"
+          echo "utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "event=${{ github.event_name }}"
+          echo "schedule=${{ github.event.schedule }}"
