@@ -218,6 +218,7 @@ body.static #btnSave{display:none}
           <th>风险</th><th class="r">20日概率</th><th>排除法</th>
         </tr></thead><tbody id="pick-body"></tbody></table>
       </div>
+      <div class="muted" id="pick-note" style="font-size:11px;line-height:1.5;padding:8px 12px 10px"></div>
     </div>
   </div>
 
@@ -375,11 +376,25 @@ function render(v){
   const watch = (v.watch && v.watch.length) ? v.watch : (v.picks||[]);
   const _hold = new Set((v.paper_positions||[]).map(x=>x.code));
   var _cap = v.max_price || 0;
+  var _pb = (v.pool_banks==null) ? null : v.pool_banks;
+  var _wb = (v.watch_banks==null) ? watch.filter(x=>x.bank).length : v.watch_banks;
+  // 别写成"观察前 12（其中银行 22 只）"—— 22 > 12，读起来像算错。
+  // 银行数属于全池，必须跟在"300 只候选"后面。
   $('#pick-tag').textContent = (_cap > 0 ? '≤' + _cap + '元专池 · ' : '')
-    + (v.universe||0) + ' 只候选 · 观察前 ' + watch.length;
+    + (v.universe||0) + ' 只候选'
+    + (_pb==null ? '' : '（银行 ' + _pb + ' 只）')
+    + ' · 观察前 ' + watch.length;
+  // 用户问过"怎么全是银行股"。答案是：池子不是，前排是 —— 而这是打分口径的必然结果。
+  // 把这句话直接写在表下面，比写在文档里更有用，也能让人一眼看出"银行"只是个标签。
+  $('#pick-note').textContent = (_pb==null || !v.universe) ? '' :
+    '全池 ' + v.universe + ' 只参与同一次打分，银行 ' + _pb + ' 只（'
+    + (v.pool_banks / v.universe * 100).toFixed(1) + '%）；前 ' + watch.length
+    + ' 名里银行 ' + _wb + ' 只。银行排前面不是筛出来的，是打分第一项看低波动 —— '
+    + '银行波动天生最小。行业不限流，因为限流等于替策略决定"哪些行业该多买"，'
+    + '那需要单独回测，不能顺手加。';
   $('#pick-body').innerHTML = watch.map((p,i)=>`
     <tr${(p.afford===false||p.elim==='×')?' style="opacity:.45"':''}><td class="muted num">${i+1}</td>
-    <td>${p.name}${_hold.has(p.code)?'<span class="badge-h" style="font-size:10px;margin-left:5px">已持有</span>':''}${p.afford===false?'<span class="muted" style="font-size:10px;margin-left:5px">资金不足</span>':''}<div class="cd muted" style="font-size:10.5px">${p.code}</div></td>
+    <td>${p.name}${p.bank?'<span class="badge-h" style="font-size:10px;margin-left:5px;background:rgba(148,163,184,.14);color:#a8b3c2;border-color:rgba(148,163,184,.3)">银</span>':''}${_hold.has(p.code)?'<span class="badge-h" style="font-size:10px;margin-left:5px">已持有</span>':''}${p.afford===false?'<span class="muted" style="font-size:10px;margin-left:5px">资金不足</span>':''}<div class="cd muted" style="font-size:10.5px">${p.code}</div></td>
     <td class="r num">${fmt(p.price,2)}</td><td class="r num">${fmt(p.score,2)}</td>
     <td><span class="pill ${p.risk}">${p.risk}</span></td>
     <td class="r num ${pctc(p.p20)}">${p.p20==null?'--':p.p20+'%'}</td>

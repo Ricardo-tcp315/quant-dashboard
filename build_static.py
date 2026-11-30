@@ -182,6 +182,8 @@ def main() -> int:
                    "sells": _v.get("sells"), "buys": _v.get("buys"),
                    "watch": _v.get("watch"), "target_n": _v.get("target_n"),
                    "universe": _v.get("universe"), "max_price": _v.get("max_price"),
+                   # 银行占比：推送里一句话说清"池子不是只剩银行"，省得再问一次
+                   "pool_banks": _v.get("pool_banks"), "watch_banks": _v.get("watch_banks"),
                    "stats": _v.get("stats"), "built_at": payload["built_at"],
                    # 排除法体检结果：推送里要用，也留档供事后复盘
                    "elimination": _v.get("elimination"),

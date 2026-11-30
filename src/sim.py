@@ -20,7 +20,28 @@ import pandas as pd
 from .backtest import _regime_series, build_panels
 from .plan import calc_stop
 from .portfolio import Portfolio
+from .sectors import is_bank
 from .signal import snapshot
+
+
+def cap_banks(recs: pd.DataFrame, cap: int) -> pd.DataFrame:
+    """同一时间最多持有 cap 只银行，多出来的从候选里去掉。
+
+    只用于**实验**：默认 cap=0（不生效），账本行为与之前完全一致。
+    为什么要它能跑：扩池到 300 只后评分前 12 名里 8 只是银行，看着像"池子坏了"。
+    真因是打分偏爱低波动，而银行波动最小。要给"限制银行"一个结论，就得拿历史账本
+    对比，不能凭直觉改 —— 排除法那次就是直觉对、数据错的教训。
+    """
+    if cap <= 0 or not len(recs):
+        return recs
+    keep, seen = [], 0
+    for _, r in recs.iterrows():
+        if is_bank(r["code"]):
+            if seen >= cap:
+                continue
+            seen += 1
+        keep.append(r.name)
+    return recs.loc[recs.index.isin(keep)]
 
 
 def _sym(code: str) -> str:
@@ -228,6 +249,8 @@ def replay(prepared: dict, hist: dict, idx_df: pd.DataFrame, cfg: dict,
             snap = snapshot(prepared, idx_df, cfg, asof=d, names=names,
                             with_prob=False)
             recs = snap["rows"]
+            # 银行上限（默认 0 = 不生效）；实验用，见 cap_banks 注释
+            recs = cap_banks(recs, int((cfg.get("strategy") or {}).get("bank_cap") or 0))
             if len(recs) >= top_k:
                 keep = set(recs.head(top_k * 2)["code"])
                 selling = {x["code"] for x in pending if x["side"] == "SELL"}

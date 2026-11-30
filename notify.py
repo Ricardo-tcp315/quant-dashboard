@@ -74,6 +74,8 @@ def _from_view(v: dict) -> dict:
         "target_n": v.get("target_n"),
         "universe": v.get("universe"),
         "max_price": v.get("max_price"),
+        "pool_banks": v.get("pool_banks"),
+        "watch_banks": v.get("watch_banks"),
         "stats": v.get("stats") or {},
         "built_at": v.get("loaded_at"),
     }
@@ -206,6 +208,12 @@ def compose(v: dict, preopen: bool = False) -> tuple[str, str]:
             reasons = "；".join(f"{d.get('name','')}（{(d.get('elim_note') or '不合条件')[:24]}）"
                                for d in dead[:3])
             L.append(f"- 另有 {len(dead)} 只被判死：{reasons}")
+        # 池子到底是不是只剩银行 —— 这个疑问出现过一次，就别让人再问第二次
+        _pb, _ub, _wb = v.get("pool_banks"), v.get("universe"), v.get("watch_banks")
+        if _pb is not None and _ub:
+            L.append(f"- 全池 {_ub} 只 · 银行 {_pb} 只（{_pb / _ub * 100:.0f}%）"
+                     f"；前 {len(watch)} 名里银行 {_wb if _wb is not None else '—'} 只。"
+                     "银行排前面是打分偏爱低波动，不是筛得只剩银行")
         if alive or dead:
             L.append("- 注：排除法 120 日回放未见收益优势，仅作提示，不必照此操作")
 

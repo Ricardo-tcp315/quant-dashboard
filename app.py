@@ -34,6 +34,7 @@ from src import sim  # noqa: E402
 from src.eliminate import corr_matrix, shadow_table  # noqa: E402
 from src.plan import buy_decisions, market_regime, sell_decisions  # noqa: E402
 from src.portfolio import Portfolio  # noqa: E402
+from src.sectors import count_banks, is_bank  # noqa: E402
 from src.signal import compact, snapshot  # noqa: E402
 from src.strategy import prepare  # noqa: E402
 
@@ -301,6 +302,12 @@ def build_view(mode: str = "paper") -> dict:
         # 按交易日数，不按自然日：周五收盘 → 周一盘中 应该算"落后 1 个交易日"，不是 3 天
         lag_days = int(np.busday_count(data_date, quote_date))
 
+    # 银行占比：回答"池子是不是只剩银行"这个问题，只需要两个数字。
+    # 池子里 300 只全参与打分，银行只是在前排更显眼 —— 因为打分第一项是低波动，
+    # 而银行的波动天然最小。这是策略的偏好，不是筛选的错，所以只展示、不干预。
+    _pool_codes = [str(c) for c in recs["code"]]
+    pool_banks = count_banks(_pool_codes)
+
     return {
         "asof": snap["asof"],
         "data_date": data_date,
@@ -348,12 +355,15 @@ def build_view(mode: str = "paper") -> dict:
                    "score": round(float(r.score), 3),
                    "risk": r.risk_level,
                    "p20": pct(r.p20),
+                   "bank": is_bank(r.code),
                    "afford": bool(float(r.price) * 100 <= _per),
                    # 排除法的判定只作展示：√ = 硬约束全过，× = 逻辑上不该买
                    "elim": ("√" if _elim_by_code.get(str(r.code), {}).get("hard_pass", True) else "×"),
                    "elim_note": _elim_by_code.get(str(r.code), {}).get("hard_reason") or ""}
                   for r in watch.itertuples(index=False)],
         "universe": len(recs),
+        "pool_banks": pool_banks,
+        "watch_banks": sum(1 for w in watch["code"] if is_bank(w)),
         "top_k": top_k,
         "target_n": target_n,
         "afford_n": afford_n,
