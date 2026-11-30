@@ -156,7 +156,7 @@ body.static #btnSave{display:none}
 <div class="wrap">
   <div id="lag-warn" class="lagwarn" style="display:none"></div>
   <div class="kpis">
-    <div class="kpi"><div class="kv num" id="k-asset">--</div><div class="kl">模拟盘总资产</div></div>
+    <div class="kpi"><div class="kv num" id="k-asset">--</div><div class="kl">模拟盘总资产（按现价）</div></div>
     <div class="kpi"><div class="kv num" id="k-ret">--</div><div class="kl">累计收益（含浮动）</div></div>
     <div class="kpi"><div class="kv num" id="k-mdd">--</div><div class="kl">最大回撤</div></div>
     <div class="kpi"><div class="kv num" id="k-win">--</div><div class="kl">平仓胜率</div></div>
@@ -204,7 +204,7 @@ body.static #btnSave{display:none}
       <div class="scroll" style="max-height:260px">
         <table><thead><tr>
           <th>代码</th><th>名称</th><th class="r">股数</th><th class="r">成本</th>
-          <th class="r">收盘价</th><th class="r">浮动盈亏</th><th class="r">止损</th>
+          <th class="r">现价</th><th class="r">浮动盈亏</th><th class="r">止损</th>
         </tr></thead><tbody id="pos-body"></tbody></table>
       </div>
     </div>
@@ -214,7 +214,7 @@ body.static #btnSave{display:none}
       <h2>今日候选 <span class="tag" id="pick-tag">--</span></h2>
       <div class="scroll" style="max-height:540px">
         <table><thead><tr>
-          <th>#</th><th>名称</th><th class="r">收盘价</th><th class="r">评分</th>
+          <th>#</th><th>名称</th><th class="r">现价</th><th class="r">评分</th>
           <th>风险</th><th class="r">20日概率</th><th>排除法</th>
         </tr></thead><tbody id="pick-body"></tbody></table>
       </div>
@@ -289,15 +289,19 @@ function render(v){
   const qDate = v.quote_date || '';
   const lag = v.data_lag_days || 0;
   $('#asof').textContent = dDate;
-  $('#quote-asof').textContent = qDate + (v.quote_date && lag ? '（盘中）' : '');
+  // 时间比日期重要：只写"11-30"看不出是 9:35 还是 14:59 的数
+  $('#quote-asof').textContent = qDate + (v.quote_time ? ' ' + v.quote_time.slice(0,5) : '')
+    + (qDate && lag ? ' 盘中' : '');
   $('#quote-badge').style.display = (qDate && lag) ? '' : 'none';
   const lw = $('#lag-warn');
   if(lag){
     lw.style.display = '';
-    lw.innerHTML = '<b>数据停在 ' + dDate + ' 收盘，行情已到 ' + qDate + '。</b>'
-      + '页面上所有价格、评分、止损价都是 <b>' + dDate + '</b> 的收盘价；'
-      + '盘口价另列在「实时」一栏，仅作参考，<b>不参与任何计算</b>。'
-      + '明天的买卖按 ' + dDate + ' 收盘的结论执行，今天的涨跌不在其中。'
+    lw.innerHTML = '<b>日 K 停在 ' + dDate + ' 收盘，现价已到 ' + qDate
+      + (v.quote_time ? ' ' + v.quote_time.slice(0,5) : '') + '。</b>'
+      + '「现价」「浮动盈亏」「总资产」按现价算，是此刻的账面；'
+      + '<b>评分、选股、止损价</b>仍按 ' + dDate + ' 收盘算 —— 那些要用完整日 K，'
+      + '盘中跑会算出不存在的形态。每天抓三次盘口（10:20 / 11:40 / 15:35），'
+      + '这一栏的时间就是最后一次抓取的时间。'
       + (v.dropped_stale ? '　另有 ' + v.dropped_stale + ' 只因行情停更被剔除。' : '');
   } else { lw.style.display = 'none'; }
   const rg = v.regime || {};
@@ -396,7 +400,9 @@ function render(v){
   $('#pick-body').innerHTML = watch.map((p,i)=>`
     <tr${(p.afford===false||p.elim==='×')?' style="opacity:.45"':''}><td class="muted num">${i+1}</td>
     <td>${p.name}${p.bank?'<span class="badge-h" style="font-size:10px;margin-left:5px;background:rgba(148,163,184,.14);color:#a8b3c2;border-color:rgba(148,163,184,.3)">银</span>':''}${_hold.has(p.code)?'<span class="badge-h" style="font-size:10px;margin-left:5px">已持有</span>':''}${p.afford===false?'<span class="muted" style="font-size:10px;margin-left:5px">资金不足</span>':''}<div class="cd muted" style="font-size:10.5px">${p.code}</div></td>
-    <td class="r num">${fmt(p.price,2)}</td><td class="r num">${fmt(p.score,2)}</td>
+    <td class="r num">${(p.live!=null && Math.abs(p.live-p.price)>1e-9)
+      ? fmt(p.live,2) + '<div class="cd muted" style="font-size:10.5px">昨收 ' + fmt(p.price,2) + '</div>'
+      : fmt(p.price,2)}</td><td class="r num">${fmt(p.score,2)}</td>
     <td><span class="pill ${p.risk}">${p.risk}</span></td>
     <td class="r num ${pctc(p.p20)}">${p.p20==null?'--':p.p20+'%'}</td>
     <td style="white-space:normal;font-size:10.5px;line-height:1.3">${p.elim==='×'
@@ -546,7 +552,7 @@ $('#btnReplay').onclick = async () => {
         $('#audit').textContent='未运行';
       }
       if(INLINE.built_at){
-        const el=$('#static-note'); if(el) el.textContent='数据更新于 '+INLINE.built_at+' · 每个交易日收盘后自动重算';
+        const el=$('#static-note'); if(el) el.textContent='数据更新于 '+INLINE.built_at+' · 每个交易日 10:20 / 11:40 / 15:35 各抓一次盘口';
       }
       mask(false);
     }catch(e){

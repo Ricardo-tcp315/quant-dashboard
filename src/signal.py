@@ -196,8 +196,11 @@ def snapshot(prepared: dict, idx_df: pd.DataFrame, cfg: dict, asof=None,
             "price_src": "quote" if same_day else "close",
             "live_price": float(q["price"]) if q.get("price") else None,
             "quote_date": qd or None,
+            "quote_time": (str(q.get("time") or "")[:8] or None),
             "close": float(r["close"]),
-            "pct": float(q.get("pct") or 0.0) if same_day else 0.0,
+            # 涨跌幅一律取盘口口径：盘中就是「相对昨收」，收盘后就是当日涨跌。
+            # 以前只在 same_day 时才填，导致盘中这一列全是 0，看起来像"今天没动"。
+            "pct": float(q.get("pct") or 0.0) if q.get("price") else 0.0,
             "score": float(r["score"]),
             "risk_level": lvl,
             "risk_score": int(rsc),

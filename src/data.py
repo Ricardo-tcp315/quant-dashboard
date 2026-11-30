@@ -113,11 +113,40 @@ def realtime_batch(symbols, batch: int = 40) -> pd.DataFrame:
 DEFAULT_TTL_HOURS = float(os.environ.get("QUANT_CACHE_TTL_HOURS", "6"))
 
 
+def _last_close_ts() -> float:
+    """最近一次「收盘后数据应该已经落库」的时刻（工作日 15:10，北京时间）。
+
+    为什么需要它：一天要抓三次盘口（10:20 / 11:40 / 15:35），缓存于是会在盘中
+    被写成"刚刚"。到了 15:35 那次，按 6 小时 TTL 算它才放了 4 小时，会被判成
+    "还很新"，于是**当天那根日 K 永远抓不到**，页面数据日原地不动。
+    所以加一条硬规则：缓存文件的 mtime 只要早于最近一次收盘时刻，里面必然
+    不含今天收盘，一律重抓。
+    """
+    try:
+        from datetime import datetime, time as dtime, timedelta
+        from zoneinfo import ZoneInfo
+        now = datetime.now(ZoneInfo("Asia/Shanghai"))
+    except Exception:
+        return 0.0
+    close = now.replace(hour=15, minute=10, second=0, microsecond=0)
+    while close.weekday() >= 5 or close > now:
+        close -= timedelta(days=1)
+        close = close.replace(hour=15, minute=10, second=0, microsecond=0)
+    return close.timestamp()
+
+
+LAST_CLOSE = _last_close_ts()
+
+
 def _cache_fresh(path: str, max_age_hours: float = DEFAULT_TTL_HOURS) -> bool:
     """缓存是否足够新。跨交易日必须重抓，否则因子会算在过期数据上。"""
     if not os.path.exists(path):
         return False
-    return (time.time() - os.path.getmtime(path)) < max_age_hours * 3600
+    mt = os.path.getmtime(path)
+    if (time.time() - mt) >= max_age_hours * 3600:
+        return False
+    # 早于最近一次收盘 → 不可能包含最新那根日 K（见 _last_close_ts）
+    return mt >= LAST_CLOSE
 
 
 def _load_one(symbol: str, cache_dir: str, days: int, adjust: str = "hfq",

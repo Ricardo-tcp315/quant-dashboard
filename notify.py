@@ -62,6 +62,7 @@ def _from_view(v: dict) -> dict:
         "data_date": v.get("data_date") or v.get("asof"),
         "quote_date": v.get("quote_date"),
         "data_lag_days": v.get("data_lag_days") or 0,
+        "quote_time": v.get("quote_time"),
         "dropped_stale": v.get("dropped_stale") or 0,
         "diversify_skipped": v.get("diversify_skipped") or [],
         "index_name": v.get("index_name") or "指数",
@@ -148,8 +149,11 @@ def compose(v: dict, preopen: bool = False) -> tuple[str, str]:
     # 日期必须说清楚：日K停在哪天，盘口走到哪天。两个日期混着看，人会把旧价当新价。
     if lag > 0:
         _when = "今天开盘执行" if preopen else "下一交易日开盘执行"
-        L.append(f"> ⚠️ 日K只到 **{data_date}**，行情已到 {v.get('quote_date')}。"
-                 f"这条指令按 {data_date} 收盘算，{_when}；之后的涨跌不在计算里。")
+        _qt = v.get("quote_time")
+        L.append(f"> ⚠️ 日K只到 **{data_date}**，现价已更新到 {v.get('quote_date')}"
+                 + (f" {str(_qt)[:5]}" if _qt else "") + "。"
+                 f"账户市值与「现价」按盘口算；选股、止损仍按 {data_date} 收盘算。"
+                 f"这条指令{_when}。")
         L.append("")
     L.append(f"账户 **¥{_num(total)}**（{_pct(ret)}）｜持仓 {len(pos)} 只"
              + (f"｜现金 ¥{_num(acc.get('cash'))}" if acc.get("cash") is not None else ""))
@@ -187,7 +191,7 @@ def compose(v: dict, preopen: bool = False) -> tuple[str, str]:
             L.append("（其余持仓今天全部卖出，见上）")
         for p in held:
             L.append(f"- **{p.get('name','')} {p.get('code','')}** {p.get('shares','')} 股 "
-                     f"成本 {_num(p.get('cost'), 3)} 收盘 {_num(p.get('price'), 3)} "
+                     f"成本 {_num(p.get('cost'), 3)} 现价 {_num(p.get('price'), 3)} "
                      f"{_pct(p.get('ret'))}｜止损 {_num(p.get('stop'))}")
 
     watch = v.get("watch") or []
@@ -202,7 +206,9 @@ def compose(v: dict, preopen: bool = False) -> tuple[str, str]:
         if not alive:
             L.append("无 —— 顺位的都已被排除")
         for w in alive[:4]:
-            L.append(f"- {w.get('name','')} {w.get('code','')} ¥{_num(w.get('price'))}"
+            # 现价优先：观察池是最需要"现在多少钱"的地方，拿昨收报价没法下单
+            _wp = w.get("live") if w.get("live") is not None else w.get("price")
+            L.append(f"- {w.get('name','')} {w.get('code','')} ¥{_num(_wp)}"
                      f"｜20日涨概率 {w.get('p20') if w.get('p20') is not None else '—'}%")
         if dead:
             reasons = "；".join(f"{d.get('name','')}（{(d.get('elim_note') or '不合条件')[:24]}）"

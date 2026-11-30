@@ -1,30 +1,36 @@
 name: 每日更新（抓数据 → 算信号 → 推送微信 → 发布页面）
 
+# 一天抓四次，各有各的用途：
+#   08:55  开盘前提醒（只读昨天收盘的快照，不抓数据）
+#   10:20  开盘后一小时 —— 刷新现价，让人看到"此刻多少钱"
+#   11:40  午间休市 —— 上午收盘的定格价
+#   15:35  收盘后 —— 抓当天日 K，重算账本，推微信，这才是"决策基准"
+#
+# GitHub 的 cron 不保证准点（通常延迟 5~30 分钟），所以都留了缓冲：
+# 10:20 落到 10:50 仍在上午盘中，11:40 落到 12:10 仍在午休，都还在"三次抓价"的语义内。
 on:
   schedule:
-    # GitHub 的定时任务不保证准点，通常延迟 5~30 分钟，所以都留了缓冲。
-    # 收盘后：北京时间 15:35（UTC 07:35），A股 15:00 收盘，等数据落库。
-    - cron: "35 7 * * 1-5"
-    # 开盘前：北京时间 08:55（UTC 00:55）。只在当天有买卖动作时才推，没动作不打扰。
-    # 这个 job 不抓数据、不重算账本，直接读昨天收盘落的 output/notify.json，30 秒跑完。
-    - cron: "55 0 * * 1-5"
-  workflow_dispatch: {}          # 手动触发，用于首次测试或补跑
+    - cron: "55 0 * * 1-5"    # 08:55 北京
+    - cron: "20 2 * * 1-5"    # 10:20 北京
+    - cron: "40 3 * * 1-5"    # 11:40 北京
+    - cron: "35 7 * * 1-5"    # 15:35 北京
+  workflow_dispatch: {}       # 手动触发，按"收盘后全量"处理
 
 permissions:
-  contents: write                # 需要把账本写回仓库
+  contents: write
   pages: write
   id-token: write
 
 concurrency:
+  # 按 cron 分组建队列：三次抓价互不取消，也不去打断收盘那次的重算
   group: ${{ github.workflow }}-${{ github.event.schedule || 'manual' }}
   cancel-in-progress: false
 
 jobs:
+  # ------------------------------------------------------------------ 收盘后全量
   run:
-    # 收盘后那次（以及手动触发）走全量：抓数据 → 重算账本 → 推微信 → 发页面
-    if: github.event.schedule != '55 0 * * 1-5'
+    if: github.event.schedule != '55 0 * * 1-5' && github.event.schedule != '20 2 * * 1-5' && github.event.schedule != '40 3 * * 1-5'
     runs-on: ubuntu-latest
-    # 首次没有缓存时要抓 800 只股票 × 4.6 年日线 + 财报，给足时间
     timeout-minutes: 90
     environment:
       name: github-pages
@@ -40,9 +46,9 @@ jobs:
           python-version: "3.11"
 
       # 行情缓存：key 带 run_id，每次跑完存一份新快照，restore-keys 取最近一份打底。
-      # 以前 key 写死 mkt-v1，actions/cache 的 key 不可变 —— 第一次存下什么就永远是那份，
-      # 股票池从 289 只扩到 800 只后，老缓存里根本没有新增的票，只能全量重抓。
-      # v2 = 中证800 时代。
+      # 注意：盘中那两次也会存缓存，但 src/data.py 里有一条硬规则 —— 缓存文件的
+      # mtime 早于"最近一次收盘 15:10"就不算新鲜，必须重抓。否则 15:35 会拿到
+      # 10:20 写下的缓存（才放 5 小时，小于 6 小时 TTL），当天日 K 永远抓不到。
       - name: 恢复行情缓存（打底用）
         uses: actions/cache@v4
         with:
@@ -56,14 +62,37 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      # 不再调用 paper.py：它维护的是另一套增量账本（ledger.json），
-      # 与回放账本（state.json）格式不同，交叉写入会 KeyError。
-      # 现在由 build_static 每次按历史重算到最新交易日，单一数据源、可复现。
       - name: 生成静态页面（含重算账本）
         run: python build_static.py --out site
 
-      # 推送放在提交之前也行，这里放前面是为了账本一旦推上去、
-      # 推送立刻跟上，不让「已成交但没通知」拖到第二天。
+      # 15:35 跑的时候，当天那根日 K 偶尔还没落库。数据日 != 今天 → 等 7 分钟重抓一次，
+      # 否则页面永远停在昨天，"今天的收盘"差一天。只重试一次，不拖爆 timeout。
+      - name: 校验数据日（不对就等一会重抓一次）
+        run: |
+          python3 - <<'PY'
+          import json, subprocess, sys, time
+          from datetime import datetime
+          try:
+              from zoneinfo import ZoneInfo
+              tz = ZoneInfo("Asia/Shanghai")
+          except Exception:
+              tz = None
+          now = datetime.now(tz) if tz else datetime.utcnow()
+          today = now.strftime("%Y-%m-%d")
+
+          def d():
+              with open("output/notify.json", encoding="utf-8") as f:
+                  return json.load(f).get("data_date")
+
+          if now.weekday() < 5 and d() != today:
+              print("数据日", d(), "!= 今天", today, "→ 等 7 分钟后重抓日线")
+              time.sleep(420)
+              subprocess.run([sys.executable, "build_static.py", "--out", "site"], check=True)
+              print("重抓后数据日", d())
+          else:
+              print("数据日 OK:", d())
+          PY
+
       # continue-on-error：微信通道抽风（限流/欠费/密钥过期）不能拖垮整条流水线，
       # 页面照常发布，人第二天打开网页也能看到。
       - name: 推送到微信
@@ -82,7 +111,6 @@ jobs:
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add -A data
-          # 盘前 job 要读这份快照（它不抓数据），必须一起提交
           [ -f output/notify.json ] && git add output/notify.json || true
           [ -f portfolio.json ] && git add portfolio.json || true
           if git diff --staged --quiet; then
@@ -91,6 +119,54 @@ jobs:
             git commit -m "chore: 账本 $(date -u +%Y-%m-%d)"
             git push
           fi
+
+      - name: 配置 Pages
+        uses: actions/configure-pages@v5
+
+      - name: 上传页面
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: 部署到 GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+  # ------------------------------------------------------------ 盘中两次：只刷现价
+  intraday:
+    if: github.event.schedule == '20 2 * * 1-5' || github.event.schedule == '40 3 * * 1-5'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 恢复行情缓存（打底用）
+        uses: actions/cache@v4
+        with:
+          path: cache
+          key: mkt-v2-${{ github.run_id }}
+          restore-keys: |
+            mkt-v2-
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      # 只重抓盘口 + 重新渲染：日 K 不变，账本不需要重算（build_static 会自动跳过）。
+      # 不推微信、不提交账本 —— 盘中一天三条消息会让人直接关掉通知。
+      - name: 刷新盘口并重新渲染
+        run: python build_static.py --out site
 
       - name: 配置 Pages
         uses: actions/configure-pages@v5

@@ -190,6 +190,7 @@ def main() -> int:
                    "per_budget": _v.get("per_budget"),
                    # 日期口径：data_date=决策基准日，quote_date=盘口日，lag=落后几个交易日
                    "data_date": _v.get("data_date"), "quote_date": _v.get("quote_date"),
+                   "quote_time": _v.get("quote_time"),
                    "data_lag_days": _v.get("data_lag_days"),
                    "dropped_stale": _v.get("dropped_stale"),
                    "diversify_skipped": _v.get("diversify_skipped"),

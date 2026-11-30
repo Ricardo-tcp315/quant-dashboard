@@ -153,7 +153,10 @@ def buy_decisions(recs: pd.DataFrame, feat: pd.DataFrame, port, cfg, regime, sel
     for r in cand.itertuples(index=False):
         if len(out) >= need:
             break
-        px = float(r.price)
+        # 执行价用**现价**：限价单挂在哪、买几股，取决于此刻的价格，
+        # 不是昨天收盘。基准日收盘只决定"买谁"和"止损设多深"。
+        _lv = getattr(r, "live_price", None)
+        px = float(_lv) if _lv is not None and pd.notna(_lv) and float(_lv) > 0 else float(r.price)
         if px <= 0:
             continue
         budget = min(budget_per, cash_now - spent)

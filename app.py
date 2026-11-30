@@ -194,7 +194,20 @@ def build_view(mode: str = "paper") -> dict:
         port.data["closed"] = ps.get("closed", [])
         port.data["cash"] = ps["summary"]["cash"]
         port.data["initial_cash"] = ps["summary"]["initial"]
-    port.mark({r.code: float(r.price) for r in recs.itertuples(index=False)})
+    # ---- 持仓按「现价」估值 ----
+    # 盘口的价值就在于它是现在的价。以前这里用 r.price（= 决策基准日收盘），
+    # 结果 11-30 下午打开页面，持仓市值还是 11-27 收盘算的 —— 人一眼就看出"假"。
+    # 评分、止损、限价仍然基于基准日收盘（那是模型口径），但**市值必须按现价**。
+    def _live_of(r) -> float:
+        v = getattr(r, "live_price", None)
+        try:
+            if v is not None and np.isfinite(float(v)) and float(v) > 0:
+                return float(v)
+        except (TypeError, ValueError):
+            pass
+        return float(r.price)
+
+    port.mark({r.code: _live_of(r) for r in recs.itertuples(index=False)})
     summ = port.summary()
 
     # ---- 选股去重：分数高的是"最像"，但两只 0.9 相关的票其实是同一个赌注 ----
@@ -308,6 +321,11 @@ def build_view(mode: str = "paper") -> dict:
     _pool_codes = [str(c) for c in recs["code"]]
     pool_banks = count_banks(_pool_codes)
 
+    # 盘口时间：页面要写「更新于 13:28」，否则人无法判断屏幕上的数是三分钟前还是三天前。
+    _qt = sorted({str(v.get("time") or "")[:8] for v in (S.get("quotes") or {}).values()
+                  if str(v.get("date") or "")[:10] == (quote_date or "")} - {""})
+    quote_time = _qt[-1] if _qt else None
+
     return {
         "asof": snap["asof"],
         "data_date": data_date,
@@ -315,6 +333,7 @@ def build_view(mode: str = "paper") -> dict:
                        "000906": "中证800", "000001": "上证指数"}.get(
                            str((cfg.get("data") or {}).get("index", "")), "指数"),
         "quote_date": quote_date,
+        "quote_time": quote_time,
         "data_lag_days": int(lag_days),
         "dropped_stale": int(snap.get("dropped_stale") or 0),
         "diversify_skipped": _div_log[:6],
@@ -330,6 +349,9 @@ def build_view(mode: str = "paper") -> dict:
         } for p in port.positions],
         "picks": [{
             "code": r.code, "name": r.name, "price": round(float(r.price), 2),
+            "live": (round(float(r.live_price), 2)
+                     if getattr(r, "live_price", None) is not None
+                     and pd.notna(r.live_price) else None),
             "pct": round(float(r.pct), 2), "score": round(float(r.score), 3),
             "risk": r.risk_level, "risk_score": int(r.risk_score),
             "p5": pct(r.p5), "p10": pct(r.p10), "p20": pct(r.p20), "n20": int(r.n20 or 0),
@@ -352,6 +374,10 @@ def build_view(mode: str = "paper") -> dict:
         "trades": trades,
         "watch": [{"code": r.code, "name": r.name,
                    "price": round(float(r.price), 2),
+                   "live": (round(float(r.live_price), 2)
+                            if getattr(r, "live_price", None) is not None
+                            and pd.notna(r.live_price) else None),
+                   "pct": round(float(r.pct), 2),
                    "score": round(float(r.score), 3),
                    "risk": r.risk_level,
                    "p20": pct(r.p20),
