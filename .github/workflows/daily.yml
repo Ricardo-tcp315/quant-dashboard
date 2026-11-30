@@ -131,7 +131,7 @@ jobs:
           WECOM_CORP_ID: ${{ secrets.WECOM_CORP_ID }}
           WECOM_AGENT_ID: ${{ secrets.WECOM_AGENT_ID }}
           WECOM_SECRET: ${{ secrets.WECOM_SECRET }}
-        run: python notify.py
+        run: python notify.py --slot close
 
       - name: 配置 Pages
         uses: actions/configure-pages@v5
@@ -260,4 +260,4 @@ jobs:
           WECOM_CORP_ID: ${{ secrets.WECOM_CORP_ID }}
           WECOM_AGENT_ID: ${{ secrets.WECOM_AGENT_ID }}
           WECOM_SECRET: ${{ secrets.WECOM_SECRET }}
-        run: python notify.py --preopen
+        run: python notify.py --preopen --slot preopen

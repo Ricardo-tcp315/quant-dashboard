@@ -408,6 +408,34 @@ def dispatch(title: str, body: str, only: str | None = None) -> list[str]:
     return out
 
 
+# 推送时段窗口（北京时间，分钟数）。超窗一律不推。
+# 为什么需要：GitHub 自带的 cron 会延迟投递 —— 今天实测把 08:55 那条「开盘前执行单」
+# 在 17:08 才补发。这时候推「今天 9:30 怎么做」是纯废消息，还会让人以为系统坏了。
+# 页面照常更新，只是不往手机上塞过期的操作指令。
+SLOT_WINDOWS = {
+    "preopen": (7 * 60 + 30, 9 * 60 + 30),
+    "intraday": (9 * 60 + 30, 15 * 60 + 5),
+    "close": (15 * 60 + 5, 23 * 60 + 30),
+}
+
+
+def slot_ok(slot: str) -> tuple[bool, str]:
+    """现在是不是这个时段的合理时间。"""
+    try:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        now = datetime.now(ZoneInfo("Asia/Shanghai"))
+    except Exception:
+        return True, ""            # 拿不到时区就别拦，宁可多推一条也不要静默不推
+    lo, hi = SLOT_WINDOWS.get(slot, (0, 24 * 60))
+    m = now.hour * 60 + now.minute
+    if lo <= m <= hi:
+        return True, ""
+    return False, (f"现在 {now:%H:%M}，不在「{slot}」窗口 "
+                   f"{lo // 60:02d}:{lo % 60:02d}–{hi // 60:02d}:{hi % 60:02d}，"
+                   f"推出去就是过期指令，跳过")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry", action="store_true", help="只打印，不发送")
@@ -416,6 +444,8 @@ def main() -> int:
     ap.add_argument("--if-action", action="store_true",
                     help="只在当天有买卖动作时才推（盘前提醒用，避免天天骚扰）")
     ap.add_argument("--preopen", action="store_true", help="开盘前提醒版（标题和首行不同）")
+    ap.add_argument("--slot", default=None, choices=["preopen", "intraday", "close"],
+                    help="本次属于哪个时段，用于拦截延迟投递（超窗不推）")
     args = ap.parse_args()
 
     try:
@@ -427,6 +457,13 @@ def main() -> int:
 
     sells = [s for s in (v.get("sells") or []) if s.get("action") not in (None, "", "持有")]
     buys = v.get("buys") or []
+    _slot = args.slot or ("preopen" if args.preopen else None)
+    if _slot:
+        ok, why = slot_ok(_slot)
+        if not ok:
+            print(f"[跳过] {why}")
+            return 0
+
     if args.if_action:
         # 盘前那次没有重算，读的是昨天收盘落的快照。若上个交易日一直没跑成功，
         # 快照会烂在几天前，这时候推出去就是误导 —— 宁可不推。
