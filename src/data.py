@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -40,11 +41,11 @@ def get_universe(index_symbol: str = "000300") -> pd.DataFrame:
     return df[["code", "name", "symbol"]].reset_index(drop=True)
 
 
-def _fetch_text(chunk, retries: int = 4) -> str:
+def _fetch_text(chunk, retries: int = 3) -> str:
     url = SINA_HQ.format(",".join(chunk))
     for k in range(retries):
         try:
-            r = requests.get(url, headers=HEADERS, timeout=8)
+            r = requests.get(url, headers=HEADERS, timeout=6)
             r.encoding = "gbk"
             if "hq_str_" in r.text:
                 return r.text
@@ -90,8 +91,14 @@ def _parse(text: str, got: dict):
         }
 
 
-def realtime_batch(symbols, batch: int = 40) -> pd.DataFrame:
-    """批量拉取实时快照，带重试与缺失补抓。"""
+def realtime_batch(symbols, batch: int = 40, max_missing_ratio: float = 0.5) -> pd.DataFrame:
+    """批量拉取实时快照，带重试与缺失补抓。
+
+    ⚠️ 补抓必须设上限。原来的写法对"缺多少补多少"，一旦机房 IP 被限流（整批全失败），
+    就会退化成 300 只 × 5 次重试 × 8 秒超时 ≈ 20 分钟的无用功 —— 盘中任务 40 分钟
+    超时被杀就是这么来的，而日志上只看到"卡在刷新盘口"，看不出是在做无意义的重试。
+    现在：缺过半直接判定整体故障、立刻报错，让这一班快速失败，下一班重来。
+    """
     symbols = list(symbols)
     got = {}
     for i in range(0, len(symbols), batch):
@@ -99,10 +106,18 @@ def realtime_batch(symbols, batch: int = 40) -> pd.DataFrame:
         time.sleep(0.1)
     # 补抓缺失（小批量）
     missing = [s for s in symbols if s not in got]
-    for i in range(0, len(missing), 8):
-        chunk = missing[i : i + 8]
-        _parse(_fetch_text(chunk, retries=5), got)
-        time.sleep(0.15)
+    if missing:
+        rate = len(missing) / max(1, len(symbols))
+        if rate > max_missing_ratio:
+            raise RuntimeError(
+                f"实时行情只拿到 {len(symbols) - len(missing)}/{len(symbols)} 只"
+                f"（缺 {rate:.0%}），判定为整体性故障（限流或接口变更），"
+                f"不做逐只补抓以免拖到超时")
+        print(f"    盘口补抓 {len(missing)} 只（占 {rate:.0%}）")
+        for i in range(0, len(missing), 20):
+            _parse(_fetch_text(missing[i : i + 20], retries=2), got)
+            time.sleep(0.15)
+    print(f"    盘口 {len(got)}/{len(symbols)} 只")
     return pd.DataFrame(list(got.values()))
 
 
@@ -123,7 +138,7 @@ def _last_close_ts() -> float:
     不含今天收盘，一律重抓。
     """
     try:
-        from datetime import datetime, time as dtime, timedelta
+        from datetime import datetime, timedelta
         from zoneinfo import ZoneInfo
         now = datetime.now(ZoneInfo("Asia/Shanghai"))
     except Exception:
@@ -136,6 +151,32 @@ def _last_close_ts() -> float:
 
 
 LAST_CLOSE = _last_close_ts()
+
+# 只读缓存模式（盘中用）。设了 QUANT_CACHE_ONLY=1 就只读本地日线、不联网补抓。
+_CACHE_ONLY_ENV = "QUANT_CACHE_ONLY"
+
+# 加载来源统计：cache / fetch / skipped。只用于打日志，让人一眼看出这次是真走了缓存
+# 还是悄悄退化成全量抓取（那正是"明明改了却还是跑 25 分钟"的典型症状）。
+_STATS = {"cache": 0, "fetch": 0, "skip": 0}
+_STATS_LOCK = threading.Lock()
+
+
+def _bump(kind: str, n: int = 1) -> None:
+    with _STATS_LOCK:
+        _STATS[kind] = _STATS.get(kind, 0) + n
+
+
+def cache_only_mode() -> bool:
+    """是否处于「只读缓存」模式。
+
+    为什么需要：盘中 10:20 / 11:40 那两次只想知道"此刻多少钱"，而日 K 一整天不会变。
+    云端 IP 抓 300 只日线要二三十分钟（新浪对机房 IP 限速），一天抓三次根本跑不完 ——
+    今天 15:37 那次盘中任务就是这么被 40 分钟超时杀掉的。
+    所以盘中只读收盘那次写好的缓存，把 25 分钟压到几分钟。
+
+    注意：这里只决定"要不要为了它去联网"，缓存从来不会被写坏 —— 只读就是只读。
+    """
+    return os.environ.get(_CACHE_ONLY_ENV, "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _cache_fresh(path: str, max_age_hours: float = DEFAULT_TTL_HOURS) -> bool:
@@ -150,11 +191,17 @@ def _cache_fresh(path: str, max_age_hours: float = DEFAULT_TTL_HOURS) -> bool:
 
 
 def _load_one(symbol: str, cache_dir: str, days: int, adjust: str = "hfq",
-              max_age_hours: float = DEFAULT_TTL_HOURS):
+              max_age_hours: float = DEFAULT_TTL_HOURS, cache_only: bool | None = None):
     """加载单只日线。adjust: hfq=后复权（算因子/回测），''=不复权（算PB/PE）。
 
-    缓存策略：6 小时内复用，超时重抓；重抓失败则回退旧缓存（宁可数据旧，不要数据空）。
+    缓存策略：
+      · 正常模式 —— TTL 内复用，超时重抓；重抓失败回退旧缓存（宁可数据旧，不要数据空）。
+      · 只读模式（cache_only）—— 有缓存就用，不看新鲜度、也不回写；没缓存才联网补这一只。
+        不回写是刻意的：写一次就会刷新 mtime，而 _cache_fresh 靠 mtime 判断
+        "这份缓存是否已包含今天收盘"，盘中一写就会把收盘那次的判断搅乱。
     """
+    if cache_only is None:
+        cache_only = cache_only_mode()
     suffix = "" if adjust == "" else f"_{adjust}"
     path = os.path.join(cache_dir, f"{symbol}{suffix}.csv")
     old = None
@@ -163,18 +210,24 @@ def _load_one(symbol: str, cache_dir: str, days: int, adjust: str = "hfq",
             old = pd.read_csv(path)
         except Exception:
             old = None
-        if _cache_fresh(path, max_age_hours) and old is not None and len(old):
+        if cache_only and old is not None and len(old):
             df = old
+            _bump("cache")
+        elif _cache_fresh(path, max_age_hours) and old is not None and len(old):
+            df = old
+            _bump("cache")
         else:
             # ⚠️ 不能用 `_fetch_daily(...) or old`：DataFrame 的布尔求值会抛
             #    "truth value of a DataFrame is ambiguous"，被上层 except 吞掉后
             #    整只股票被丢弃（曾导致不复权行情只加载到 2 只，PB/EP 全空）。
             fresh = _fetch_daily(symbol, adjust)
             df = fresh if (fresh is not None and len(fresh) > 0) else old
+            _bump("fetch")
             if df is not None and len(df):
                 df.to_csv(path, index=False)
     else:
         df = _fetch_daily(symbol, adjust)
+        _bump("fetch")
         if df is None or len(df) == 0:
             return None
         df.to_csv(path, index=False)
@@ -204,6 +257,21 @@ def load_index(cfg: dict | None = None, days: int | None = None,
     if days is None:
         days = int(d.get("history_days", 500)) + 120
     sym = symbol or IDX_MAP.get(str(d.get("index", "000300")), "sh000300")
+    cache = os.path.join(d.get("cache_dir", "cache"), f"idx_{sym}.csv")
+
+    def _from_cache():
+        df = pd.read_csv(cache)
+        df["date"] = pd.to_datetime(df["date"])
+        return df.sort_values("date").reset_index(drop=True).tail(days)
+
+    # 只读模式（盘中）：能读缓存就别联网。指数只有一条，抓一次也就两秒，
+    # 但盘中那两次跑在限速的机房 IP 上，能省一次请求就少一分卡住的可能。
+    if cache_only_mode() and os.path.exists(cache):
+        try:
+            return _from_cache()
+        except Exception:
+            pass
+
     try:
         df = None
         # 1.20.44 起 stock_zh_index_daily 改名为 index_zh_daily_sina，参数不变。
@@ -221,13 +289,17 @@ def load_index(cfg: dict | None = None, days: int | None = None,
         if df is None or len(df) == 0:
             raise RuntimeError(f"指数 {sym} 无数据（akshare 接口名可能又变了）")
         df["date"] = pd.to_datetime(df["date"])
-        return df.sort_values("date").drop_duplicates("date").reset_index(drop=True).tail(days)
+        df = df.sort_values("date").drop_duplicates("date").reset_index(drop=True)
+        # 落盘：以前只读不写，导致 idx_*.csv 永远不存在 → 只读模式永远读不到，
+        # 每次都得联网。补上写入，盘中才真正不依赖网络。
+        try:
+            df.to_csv(cache, index=False)
+        except Exception:
+            pass
+        return df.tail(days)
     except Exception:
-        cache = os.path.join(d.get("cache_dir", "cache"), f"idx_{sym}.csv")
         if os.path.exists(cache):
-            df = pd.read_csv(cache)
-            df["date"] = pd.to_datetime(df["date"])
-            return df.sort_values("date").reset_index(drop=True).tail(days)
+            return _from_cache()
         raise
 
 
@@ -281,19 +353,46 @@ def _fetch_daily(symbol: str, adjust: str):
         return None
 
 
+CACHE_ONLY_MAX_MISS = 0.30    # 只读模式下，缓存缺失超过这个比例就整批退回全量抓取
+
+
 def load_histories(symbols, cache_dir: str, days: int = 500, max_workers: int = 6,
-                   adjust: str = "hfq"):
+                   adjust: str = "hfq", cache_only: bool | None = None):
     """并发加载日线，返回 {symbol: DataFrame}
 
     失败的股票会统计后一次性打印——静默丢弃会让上层在"缺了 96% 数据"的情况下继续算，
     这比直接报错危险得多。
+
+    cache_only=True：盘中用。只读缓存，尽量不联网（缺的那几只仍会补抓）。
     """
     os.makedirs(cache_dir, exist_ok=True)
+    if cache_only is None:
+        cache_only = cache_only_mode()
+
+    # 覆盖率预检：只读模式最怕"缓存其实没恢复好"——那样每只都得联网，
+    # 变成"以为很快、实际一样慢甚至更慢"，而且日志上看不出原因。
+    # 所以先数一遍缺多少，缺太多就直接放弃只读，老老实实走全量。
+    if cache_only:
+        suffix = "" if adjust == "" else f"_{adjust}"
+        miss = [s for s in symbols
+                if not os.path.exists(os.path.join(cache_dir, f"{s}{suffix}.csv"))]
+        rate = len(miss) / max(1, len(symbols))
+        if rate > CACHE_ONLY_MAX_MISS:
+            print(f"    ⚠️ 缓存缺失 {rate:.0%}（{len(miss)}/{len(symbols)}），"
+                  f"只读模式不安全，本次改为全量抓取")
+            cache_only = False
+        else:
+            print(f"    只读缓存：{len(symbols) - len(miss)}/{len(symbols)} 命中，"
+                  f"{len(miss)} 只无缓存会单独补抓")
+
+    with _STATS_LOCK:
+        for k in _STATS:
+            _STATS[k] = 0
     out, fails = {}, {}
 
     def work(s):
         try:
-            return s, _load_one(s, cache_dir, days, adjust), None
+            return s, _load_one(s, cache_dir, days, adjust, cache_only=cache_only), None
         except Exception as e:
             return s, None, f"{type(e).__name__}: {e}"
 
@@ -313,4 +412,9 @@ def load_histories(symbols, cache_dir: str, days: int = 500, max_workers: int = 
         top = list(fails.items())[:3]
         for s, e in top:
             print(f"       {s} {e}")
+    # 来源明细必须打出来：只读模式如果静默退化成全量抓取，日志上看跟成功一模一样，
+    # 下次又得靠 25 分钟的运行时长去反推到底哪里没生效。
+    print(f"    日线来源（adjust={adjust or 'none'}）："
+          f"缓存 {_STATS['cache']} 只 / 联网 {_STATS['fetch']} 只"
+          + ("　※ 只读模式" if cache_only else ""))
     return out

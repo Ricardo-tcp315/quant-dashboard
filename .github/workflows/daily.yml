@@ -76,7 +76,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: 生成静态页面（含重算账本）
+      # TTL=0：收盘这一班必须拿当天最新的日 K，一律重抓，不赌缓存"看起来新鲜"。
+      # 为什么不用默认的 6 小时：actions/cache 解包后缓存文件的 mtime 不一定还是原值，
+      # 一旦被刷成"刚刚"，就会命中"缓存还新"的判定 → 当天收盘价永远抓不到，
+      # 而页面上只会表现为"数据日停在昨天"，极难归因。宁可多花二十分钟。
+      - name: 生成静态页面（含重算账本，日线强制重抓）
+        env:
+          QUANT_CACHE_TTL_HOURS: "0"
         run: python build_static.py --out site
 
       # 15:35 跑的时候，当天那根日 K 偶尔还没落库。数据日 != 今天 → 等 7 分钟重抓一次，
@@ -167,7 +173,7 @@ jobs:
       || (github.event_name == 'schedule' && (github.event.schedule == '20 2 * * 1-5'
           || github.event.schedule == '40 3 * * 1-5'))
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 20
     # 两次盘中抓价共用一个组：慢的时候（新浪限速会拖到二三十分钟）后一次直接把前一次
     # 顶掉 —— 后一次的数据一定更新，没必要排队等一个过期页面部署完。
     # 同时保证同一时刻只有一个 Pages 部署在跑，避免 deploy-pages 互相撞车。
@@ -202,8 +208,14 @@ jobs:
 
       # 只重抓盘口 + 重新渲染：日 K 不变，账本不需要重算（build_static 会自动跳过）。
       # 不推微信、不提交账本 —— 盘中一天三条消息会让人直接关掉通知。
-      - name: 刷新盘口并重新渲染
-        run: python build_static.py --out site
+      #
+      # QUANT_CACHE_ONLY=1 是这一班能在 20 分钟内跑完的关键：
+      # 盘中日 K 不会变，只需读收盘那次落好的缓存，不必重抓 300 只历史（云端限速要 25 分钟）。
+      # 缓存若缺失过多（>30%），代码会自动退回全量抓取，不会算错，只会变慢。
+      - name: 刷新盘口并重新渲染（只读日线缓存）
+        env:
+          QUANT_CACHE_ONLY: "1"
+        run: python build_static.py --out site --no-replay
 
       - name: 配置 Pages
         uses: actions/configure-pages@v5
