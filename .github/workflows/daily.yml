@@ -137,6 +137,12 @@ jobs:
     if: github.event.schedule == '20 2 * * 1-5' || github.event.schedule == '40 3 * * 1-5'
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    # 两次盘中抓价共用一个组：慢的时候（新浪限速会拖到二三十分钟）后一次直接把前一次
+    # 顶掉 —— 后一次的数据一定更新，没必要排队等一个过期页面部署完。
+    # 同时保证同一时刻只有一个 Pages 部署在跑，避免 deploy-pages 互相撞车。
+    concurrency:
+      group: pages-intraday
+      cancel-in-progress: true
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
