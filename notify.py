@@ -213,7 +213,8 @@ def compose(v: dict, preopen: bool = False) -> tuple[str, str]:
         if _pb is not None and _ub:
             L.append(f"- 全池 {_ub} 只 · 银行 {_pb} 只（{_pb / _ub * 100:.0f}%）"
                      f"；前 {len(watch)} 名里银行 {_wb if _wb is not None else '—'} 只。"
-                     "银行排前面是打分偏爱低波动，不是筛得只剩银行")
+                     "银行排前面是打分偏爱低波动，不是筛得只剩银行"
+                     "（限制银行回测无改善，见页面说明）")
         if alive or dead:
             L.append("- 注：排除法 120 日回放未见收益优势，仅作提示，不必照此操作")
 

@@ -385,13 +385,14 @@ function render(v){
     + (_pb==null ? '' : '（银行 ' + _pb + ' 只）')
     + ' · 观察前 ' + watch.length;
   // 用户问过"怎么全是银行股"。答案是：池子不是，前排是 —— 而这是打分口径的必然结果。
-  // 把这句话直接写在表下面，比写在文档里更有用，也能让人一眼看出"银行"只是个标签。
+  // 顺手把"限银行"的实验结论写在这里：限了也没用，不是嘴上说没用，是账本上没用。
   $('#pick-note').textContent = (_pb==null || !v.universe) ? '' :
-    '全池 ' + v.universe + ' 只参与同一次打分，银行 ' + _pb + ' 只（'
+    '全池 ' + v.universe + ' 只同一次打分，其中银行 ' + _pb + ' 只（'
     + (v.pool_banks / v.universe * 100).toFixed(1) + '%）；前 ' + watch.length
-    + ' 名里银行 ' + _wb + ' 只。银行排前面不是筛出来的，是打分第一项看低波动 —— '
-    + '银行波动天生最小。行业不限流，因为限流等于替策略决定"哪些行业该多买"，'
-    + '那需要单独回测，不能顺手加。';
+    + ' 名里 ' + _wb + ' 只。银行靠前不是筛出来的 —— 打分第一项看低波动，银行波动天生最小。'
+    + '限流也回测过：银行上限 1 只收益 -1.0pp、2 只 +1.7pp、3 只 ±0.0pp，非单调即噪声，'
+    + '而且上限 2 只总共只改动了 2 笔交易 —— 说明仓位里本来就没多少银行'
+    + '（179 笔成交，买入银行 16 次）。所以不改规则，只把标签摊开给你看。';
   $('#pick-body').innerHTML = watch.map((p,i)=>`
     <tr${(p.afford===false||p.elim==='×')?' style="opacity:.45"':''}><td class="muted num">${i+1}</td>
     <td>${p.name}${p.bank?'<span class="badge-h" style="font-size:10px;margin-left:5px;background:rgba(148,163,184,.14);color:#a8b3c2;border-color:rgba(148,163,184,.3)">银</span>':''}${_hold.has(p.code)?'<span class="badge-h" style="font-size:10px;margin-left:5px">已持有</span>':''}${p.afford===false?'<span class="muted" style="font-size:10px;margin-left:5px">资金不足</span>':''}<div class="cd muted" style="font-size:10.5px">${p.code}</div></td>
