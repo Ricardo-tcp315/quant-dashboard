@@ -70,7 +70,7 @@ jobs:
       - name: 校验数据日（不对就等一会重抓一次）
         run: |
           python3 - <<'PY'
-          import json, subprocess, sys, time
+          import json, os, subprocess, sys, time
           from datetime import datetime
           try:
               from zoneinfo import ZoneInfo
@@ -84,13 +84,20 @@ jobs:
               with open("output/notify.json", encoding="utf-8") as f:
                   return json.load(f).get("data_date")
 
-          if now.weekday() < 5 and d() != today:
+          # 只在收盘之后才值得等：盘中（或手动白天触发）日 K 本来就不存在，
+          # 硬等 7 分钟只会白拖时间。15:10 = 收盘后 10 分钟，数据源开始落库。
+          after_close = (now.hour * 60 + now.minute) >= (15 * 60 + 10)
+          if now.weekday() < 5 and after_close and d() != today:
               print("数据日", d(), "!= 今天", today, "→ 等 7 分钟后重抓日线")
               time.sleep(420)
-              subprocess.run([sys.executable, "build_static.py", "--out", "site"], check=True)
+              # TTL 必须置 0：上一步刚把缓存写成"刚刚"，不强制就等于拿同一份缓存再算一遍，
+              # 重试会白等 7 分钟、数据日一动不动。这个坑只在重试路径上才看得出来。
+              env = dict(os.environ, QUANT_CACHE_TTL_HOURS="0")
+              subprocess.run([sys.executable, "build_static.py", "--out", "site"],
+                             check=True, env=env)
               print("重抓后数据日", d())
           else:
-              print("数据日 OK:", d())
+              print(f"不重试（after_close={after_close}），数据日 {d()}")
           PY
 
       # continue-on-error：微信通道抽风（限流/欠费/密钥过期）不能拖垮整条流水线，
