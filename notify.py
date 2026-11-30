@@ -104,8 +104,13 @@ def _pct(x, nd=1):
 def compose(v: dict, preopen: bool = False) -> tuple[str, str]:
     """返回 (标题, markdown 正文)。标题要短，微信通知栏才不被截断。
 
-    preopen=True 用于开盘前那次提醒：正文一样，但要说清「今天开盘执行」。
+    每天固定两次推送，内容刻意不同：
+      15:35 收盘版 —— 复盘（今天赚亏多少、成交了什么）+ 明日计划，信息全。
+      08:55 开盘版 —— 只留「今天 9:30 要做什么」，一条一条照着点，不铺陈。
+    两次都用同一份 output/notify.json，所以不需要开盘前再抓一次数据。
     """
+    if preopen:
+        return compose_preopen(v)
     asof = str(v.get("asof") or "")[:10]
     data_date = str(v.get("data_date") or asof)[:10]
     lag = int(v.get("data_lag_days") or 0)
@@ -235,6 +240,72 @@ def compose(v: dict, preopen: bool = False) -> tuple[str, str]:
     L.append("*价格为上一交易日收盘价，非实时；1 万本金单笔手续费占比高，别频繁换股。"
              "个人研究记录，不构成投资建议。*")
 
+    return title, "\n".join(L)
+
+
+def compose_preopen(v: dict) -> tuple[str, str]:
+    """开盘前执行单。只回答一个问题：今天 9:30 我要点什么。
+
+    刻意不复制收盘版：收盘那条已经推过一次完整复盘，早上再推一遍同样的长文，
+    人会直接划走。这里砍到只剩动作和止损位，扫一眼就能下单。
+    """
+    asof = str(v.get("asof") or "")[:10]
+    data_date = str(v.get("data_date") or asof)[:10]
+    lag = int(v.get("data_lag_days") or 0)
+    acc = v.get("account") or {}
+    pos = v.get("positions") or []
+    sells = [s for s in (v.get("sells") or []) if s.get("action") not in (None, "", "持有")]
+    buys = v.get("buys") or []
+
+    if sells or buys:
+        tail = f"{len(sells)} 卖 {len(buys)} 买"
+    else:
+        tail = "不用动"
+    title = f"今日执行 · {data_date[5:]} · {tail}"
+
+    L: list[str] = []
+    if sells or buys:
+        L.append("**9:30 开盘照这条做**，别等午后。")
+    else:
+        L.append("**今天没有要动的地方**，看一眼止损位就行。")
+    L.append(f"决策基准 **{data_date} 收盘**"
+             + (f"｜日K比今天晚 {lag} 个交易日" if lag > 0 else ""))
+    L.append("")
+
+    if sells:
+        L.append("### 卖（先做，再谈买）")
+        for s in sells:
+            L.append(f"- **{s.get('name','')} {s.get('code','')}** {s.get('shares','')} 股 "
+                     f"≈ ¥{_num(s.get('price'))}｜{s.get('reason','')}"
+                     + (f"｜盈亏 {_pct(s.get('ret'))}" if s.get("ret") is not None else ""))
+        L.append("")
+
+    if buys:
+        L.append("### 买（开盘 15 分钟内，别追高）")
+        for b in buys:
+            flag = "　⚠ 未过排除法" if b.get("elim") == "×" else ""
+            L.append(f"- **{b.get('name','')} {b.get('code','')}** {b.get('shares','')} 股 "
+                     f"≤ ¥{_num(b.get('buy_max') or b.get('price'))}"
+                     f"｜止损 {_num(b.get('stop'))}"
+                     f"｜计划持 {b.get('days','—')} 天{flag}")
+        L.append("")
+
+    sell_codes = {s.get("code") for s in sells}
+    held = [p for p in pos if p.get("code") not in sell_codes]
+    if held:
+        L.append("### 止损位（不破不动）")
+        for p in held:
+            L.append(f"- {p.get('name','')} {p.get('code','')} "
+                     f"止损 **{_num(p.get('stop'))}**"
+                     f"（现价 {_num(p.get('price'), 3)}，止损 {_pct(p.get('ret'))}）")
+        L.append("")
+
+    L.append(f"账户 ¥{_num(acc.get('total'))}｜持仓 {len(pos)} 只"
+             + (f"｜现金 ¥{_num(acc.get('cash'))}" if acc.get("cash") is not None else ""))
+    L.append("")
+    L.append(f"[完整页面]({SITE})")
+    L.append("")
+    L.append("*个人研究记录，不构成投资建议。*")
     return title, "\n".join(L)
 
 

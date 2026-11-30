@@ -234,8 +234,9 @@ jobs:
         run: pip install requests
 
       # 不抓行情、不重算：直接读昨天 15:35 落下的 output/notify.json。
-      # --if-action 保证「今天不用动」的日子不会拿一条空消息吵你。
-      - name: 开盘前提醒（仅在有买卖动作时）
+      # 每天必发（去掉 --if-action）：要求是"每天两次"，那两次就得雷打不动。
+      # 内容与收盘那条刻意不同 —— 这里只列今天 9:30 要点的动作和止损位。
+      - name: 开盘前执行单（每天必发）
         continue-on-error: true
         env:
           PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
@@ -244,4 +245,4 @@ jobs:
           WECOM_CORP_ID: ${{ secrets.WECOM_CORP_ID }}
           WECOM_AGENT_ID: ${{ secrets.WECOM_AGENT_ID }}
           WECOM_SECRET: ${{ secrets.WECOM_SECRET }}
-        run: python notify.py --preopen --if-action
+        run: python notify.py --preopen
