@@ -1,41 +1,41 @@
 {
   "summary": {
-    "cash": 6491.29,
-    "market_value": 2480.0,
-    "total": 8971.29,
+    "cash": 6290.91,
+    "market_value": 2610.0,
+    "total": 8900.91,
     "initial": 10000.0,
-    "total_ret": -0.102871,
-    "realized_pnl": -949.13,
-    "closed_n": 89,
-    "win_rate": 0.382,
+    "total_ret": -0.109909,
+    "realized_pnl": -896.24,
+    "closed_n": 90,
+    "win_rate": 0.3889,
     "position_n": 1,
-    "exposure": 0.2764
+    "exposure": 0.2932
   },
   "stats": {
     "start": "2024-11-01",
-    "end": "2026-11-30",
-    "days": 505,
+    "end": "2026-12-03",
+    "days": 508,
     "initial": 10000.0,
-    "final": 8971.29,
-    "ret": -0.10287099999999993,
+    "final": 8900.91,
+    "ret": -0.10990900000000003,
     "mdd": -0.2892924117753555,
-    "sharpe": -0.1772942433558208,
-    "win_rate": 0.4166666666666667
+    "sharpe": -0.19654112709025598,
+    "win_rate": 0.4181459566074951
   },
   "positions": [
     {
-      "code": "601169",
-      "name": "北京银行",
-      "cost": 5.986,
-      "shares": 400,
-      "buy_date": "2026-11-11",
+      "code": "601009",
+      "name": "南京银行",
+      "cost": 13.2132,
+      "shares": 200,
+      "buy_date": "2026-12-02",
       "target_days": 15,
-      "stop_loss": 5.67,
+      "stop_loss": 12.43,
       "note": "模拟盘",
-      "last_price": 6.2,
-      "market_value": 2480.0,
-      "unrealized": 85.6,
-      "unrealized_ret": 0.03575
+      "last_price": 13.05,
+      "market_value": 2610.0,
+      "unrealized": -32.64,
+      "unrealized_ret": -0.012351
     }
   ],
   "closed": [
@@ -569,7 +569,7 @@
     },
     {
       "code": "600801",
-      "name": "华新建材",
+      "name": "XD华新建",
       "cost": 21.1211,
       "sell_price": 20.3396,
       "shares": 100,
@@ -1105,6 +1105,18 @@
       "sell_date": "2026-11-11",
       "pnl": -91.32,
       "ret": -0.0481,
+      "reason": "掉出推荐名单"
+    },
+    {
+      "code": "601169",
+      "name": "北京银行",
+      "cost": 5.986,
+      "sell_price": 6.1339,
+      "shares": 400,
+      "buy_date": "2026-11-11",
+      "sell_date": "2026-12-02",
+      "pnl": 52.89,
+      "ret": 0.024701,
       "reason": "掉出推荐名单"
     }
   ]
