@@ -13,7 +13,13 @@ on:
     - cron: "55 0 * * 1-5"    # 08:55 北京
     - cron: "20 2 * * 1-5"    # 10:20 北京
     - cron: "40 3 * * 1-5"    # 11:40 北京
-    - cron: "35 7 * * 1-5"    # 15:35 北京
+    - cron: "35 7 * * 1-5"    # 15:35 北京（收盘主推）
+    # 下面三条是 close 的兜底：GitHub 自带 cron 实测会整条丢失（12-08 三条 intraday
+    # 全迟到、收盘那条干脆没触发），只靠一条等于赌运气。notice.py 有幂等去重，
+    # 重复触发只会多跑一次算力（public 仓库免费），不会重复打扰。
+    - cron: "5 10 * * 1-5"    # 18:05 北京（第一兜底）
+    - cron: "30 13 * * 1-5"   # 21:30 北京（第二兜底）
+    - cron: "30 22 * * 0-4"   # 次日 06:30 北京（最后一层，覆盖前三条全丢）
   workflow_dispatch:
     # 手动/外部定时器触发时，用 slot 指定"当作哪个时段"，语义与 cron 完全一致。
     # 这样就算 GitHub 自己的定时器不响，也能用本机 crontab 或 WorkBuddy 自动化补位。
@@ -131,6 +137,11 @@ jobs:
           WECOM_CORP_ID: ${{ secrets.WECOM_CORP_ID }}
           WECOM_AGENT_ID: ${{ secrets.WECOM_AGENT_ID }}
           WECOM_SECRET: ${{ secrets.WECOM_SECRET }}
+          MAIL_SMTP_HOST: ${{ secrets.MAIL_SMTP_HOST }}
+          MAIL_SMTP_PORT: ${{ secrets.MAIL_SMTP_PORT }}
+          MAIL_USER: ${{ secrets.MAIL_USER }}
+          MAIL_PASS: ${{ secrets.MAIL_PASS }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
         run: python notify.py --slot close
 
       - name: 配置 Pages
@@ -156,6 +167,7 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add -A data
           [ -f output/notify.json ] && git add output/notify.json || true
+          [ -f output/notify_state.json ] && git add output/notify_state.json || true
           [ -f portfolio.json ] && git add portfolio.json || true
           if git diff --staged --quiet; then
             echo "账本无变化，跳过提交"
@@ -260,4 +272,9 @@ jobs:
           WECOM_CORP_ID: ${{ secrets.WECOM_CORP_ID }}
           WECOM_AGENT_ID: ${{ secrets.WECOM_AGENT_ID }}
           WECOM_SECRET: ${{ secrets.WECOM_SECRET }}
+          MAIL_SMTP_HOST: ${{ secrets.MAIL_SMTP_HOST }}
+          MAIL_SMTP_PORT: ${{ secrets.MAIL_SMTP_PORT }}
+          MAIL_USER: ${{ secrets.MAIL_USER }}
+          MAIL_PASS: ${{ secrets.MAIL_PASS }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
         run: python notify.py --preopen --slot preopen
