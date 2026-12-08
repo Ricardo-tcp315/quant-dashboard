@@ -155,12 +155,22 @@ jobs:
       - name: 部署到 GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+        continue-on-error: true
+
+      # 平台偶发：upload-pages-artifact 明明 success，deploy 却报 "No artifacts named
+      # github-pages"。12-07、12-08 各撞到一次。重试一次基本能过。
+      - name: 部署重试（平台偶发 artifact 丢失）
+        if: steps.deployment.outcome == 'failure'
+        uses: actions/deploy-pages@v4
 
       # 提交账本放在最后，且容忍冲突：
       # 账本是「重算的产物」，丢了下次重算还能复现（replay 是确定性的）；
       # 页面发布却等不起 —— 有一次就是因为这一步 push 被拒，后面 deploy 全没跑，
       # 微信推了新价、网页还是旧的。宁可账本晚一天提交，也不能挡住发版。
+      # if: always() 是必须的：deploy 失败时后面的步骤会被 skip，推送状态就没落盘，
+      # 下次 cron 会以为「没推过」再推一遍。
       - name: 提交账本（放在发版之后，冲突不阻塞）
+        if: always()
         continue-on-error: true
         run: |
           git config user.name  "github-actions[bot]"
@@ -278,3 +288,18 @@ jobs:
           MAIL_PASS: ${{ secrets.MAIL_PASS }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
         run: python notify.py --preopen --slot preopen
+
+      # 盘前这条也要把「今天推过了」落盘，否则同日重复触发会再推一遍。
+      - name: 记录推送状态
+        continue-on-error: true
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          [ -f output/notify_state.json ] && git add output/notify_state.json || true
+          if git diff --staged --quiet; then
+            echo "无变化"
+            exit 0
+          fi
+          git commit -m "chore: 推送状态 $(date -u +%Y-%m-%d)"
+          git pull --rebase --autostash origin "${GITHUB_REF_NAME:-main}" || true
+          git push || echo "状态推送失败，不影响推送本身"
