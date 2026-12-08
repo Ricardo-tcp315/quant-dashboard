@@ -1,26 +1,26 @@
 {
   "summary": {
     "cash": 6290.91,
-    "market_value": 2676.0,
-    "total": 8966.91,
+    "market_value": 2662.0,
+    "total": 8952.91,
     "initial": 10000.0,
-    "total_ret": -0.103309,
+    "total_ret": -0.104709,
     "realized_pnl": -896.24,
     "closed_n": 90,
     "win_rate": 0.3889,
     "position_n": 1,
-    "exposure": 0.2984
+    "exposure": 0.2973
   },
   "stats": {
     "start": "2024-11-01",
-    "end": "2026-12-07",
-    "days": 510,
+    "end": "2026-12-08",
+    "days": 511,
     "initial": 10000.0,
-    "final": 8966.91,
-    "ret": -0.10330899999999998,
+    "final": 8952.91,
+    "ret": -0.10470900000000005,
     "mdd": -0.2892924117753555,
-    "sharpe": -0.17742038175835326,
-    "win_rate": 0.4204322200392927
+    "sharpe": -0.18117878839772125,
+    "win_rate": 0.4196078431372549
   },
   "positions": [
     {
@@ -32,10 +32,10 @@
       "target_days": 15,
       "stop_loss": 12.43,
       "note": "模拟盘",
-      "last_price": 13.38,
-      "market_value": 2676.0,
-      "unrealized": 33.36,
-      "unrealized_ret": 0.012624
+      "last_price": 13.31,
+      "market_value": 2662.0,
+      "unrealized": 19.36,
+      "unrealized_ret": 0.007326
     }
   ],
   "closed": [
