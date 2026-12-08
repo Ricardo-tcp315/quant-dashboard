@@ -8,6 +8,9 @@ Pages 里要靠自己想起来点开。微信是每天必看的，推送才算�
   SERVERCHAN_SENDKEY    https://sct.ftqq.com        微信服务号，免费 5 条/天
   WECOM_WEBHOOK         企业微信群机器人 webhook
   WECOM_CORP_ID + WECOM_AGENT_ID + WECOM_SECRET   企业微信应用消息（可推到个人微信）
+  MAIL_SMTP_HOST + MAIL_SMTP_PORT + MAIL_USER + MAIL_PASS + MAIL_TO
+                        SMTP 邮件。QQ 邮箱 host=smtp.qq.com port=465，PASS 填「授权码」不是登录密码；
+                        MAIL_TO 支持多个收件人，英文逗号分隔
 
 用法：
   python notify.py --dry            # 只打印将要发送的内容，不联网
@@ -371,6 +374,47 @@ def send_wecom_app(corp: str, agent: str, secret: str, title: str, body: str) ->
     return "wecom app ok"
 
 
+def _mail_text(body: str) -> str:
+    """把 markdown 正文转成纯文本，免得邮件里出现一堆 [文字](链接) 原始语法。"""
+    import re
+    body = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r"\1：\2", body)
+    body = body.replace("**", "").replace("*", "")   # 去掉加粗/斜体标记（URL 里基本不出现 *）
+    return body
+
+
+def send_email(host: str, port: str, user: str, pwd: str, to: str,
+               title: str, body: str) -> str:
+    """SMTP 发邮件。默认 465 走 SSL（QQ/163/腾讯企业邮都支持），其他端口走 STARTTLS。"""
+    import smtplib
+    from email.header import Header
+    from email.mime.text import MIMEText
+    from email.utils import formataddr
+
+    to_list = [x.strip() for x in str(to).replace(";", ",").split(",") if x.strip()]
+    if not to_list:
+        raise RuntimeError("email: MAIL_TO 为空")
+    msg = MIMEText(_mail_text(body), "plain", "utf-8")
+    msg["Subject"] = Header(title, "utf-8")
+    msg["From"] = formataddr(("量化日报", user))
+    msg["To"] = ", ".join(to_list)
+
+    p = int(port or 465)
+    if p == 465:
+        srv = smtplib.SMTP_SSL(host, p, timeout=25)
+    else:
+        srv = smtplib.SMTP(host, p, timeout=25)
+        srv.starttls()
+    try:
+        srv.login(user, pwd)
+        srv.sendmail(user, to_list, msg.as_string())
+    finally:
+        try:
+            srv.quit()
+        except Exception:  # noqa: BLE001
+            pass
+    return f"email ok ({len(to_list)} 人)"
+
+
 def dispatch(title: str, body: str, only: str | None = None) -> list[str]:
     """按环境变量挑通道逐个发。某个通道挂了不影响别的，也不影响 workflow。"""
     env = os.getenv
@@ -380,6 +424,9 @@ def dispatch(title: str, body: str, only: str | None = None) -> list[str]:
         ("wecom_bot", send_wecom_bot, (env("WECOM_WEBHOOK"),)),
         ("wecom_app", send_wecom_app,
          (env("WECOM_CORP_ID"), env("WECOM_AGENT_ID"), env("WECOM_SECRET"))),
+        ("email", send_email,
+         (env("MAIL_SMTP_HOST"), env("MAIL_SMTP_PORT") or "465",
+          env("MAIL_USER"), env("MAIL_PASS"), env("MAIL_TO"))),
     ]
     if only:
         jobs = [j for j in jobs if j[0] == only]
@@ -387,7 +434,8 @@ def dispatch(title: str, body: str, only: str | None = None) -> list[str]:
 
     if not jobs:
         hint = (f"通道 {only} 缺少环境变量" if only
-                else "未配置任何推送通道（缺 PUSHPLUS_TOKEN / SERVERCHAN_SENDKEY / WECOM_WEBHOOK），跳过")
+                else "未配置任何推送通道（缺 PUSHPLUS_TOKEN / SERVERCHAN_SENDKEY / "
+                     "WECOM_WEBHOOK / MAIL_USER 等），跳过")
         return [hint]
 
     out = []
@@ -415,12 +463,16 @@ def dispatch(title: str, body: str, only: str | None = None) -> list[str]:
 SLOT_WINDOWS = {
     "preopen": (7 * 60 + 30, 9 * 60 + 30),
     "intraday": (9 * 60 + 30, 15 * 60 + 5),
-    "close": (15 * 60 + 5, 23 * 60 + 30),
+    # 跨夜窗口：15:05 收盘后一直放到次日 09:30 开盘。
+    # 为什么改成跨夜：GitHub 自带 cron 实测会迟到 8~17 小时，原来卡到 23:30，
+    # 把「凌晨 3~9 点补发」全判成过期丢掉 —— 可那正是盘前，推「今天怎么开盘」完全有效，
+    # 甚至比下午 3 点推更及时。真正该拦的是「数据陈旧」，不是「钟点晚」，见下面的新鲜度校验。
+    "close": (15 * 60 + 5, 9 * 60 + 30),
 }
 
 
 def slot_ok(slot: str) -> tuple[bool, str]:
-    """现在是不是这个时段的合理时间。"""
+    """现在是不是这个时段的合理时间。支持跨夜窗口（lo > hi 表示跨过 24:00）。"""
     try:
         from datetime import datetime
         from zoneinfo import ZoneInfo
@@ -429,11 +481,37 @@ def slot_ok(slot: str) -> tuple[bool, str]:
         return True, ""            # 拿不到时区就别拦，宁可多推一条也不要静默不推
     lo, hi = SLOT_WINDOWS.get(slot, (0, 24 * 60))
     m = now.hour * 60 + now.minute
-    if lo <= m <= hi:
+    ok = (lo <= m <= hi) if lo <= hi else (m >= lo or m <= hi)
+    if ok:
         return True, ""
-    return False, (f"现在 {now:%H:%M}，不在「{slot}」窗口 "
-                   f"{lo // 60:02d}:{lo % 60:02d}–{hi // 60:02d}:{hi % 60:02d}，"
-                   f"推出去就是过期指令，跳过")
+    if lo <= hi:
+        span = f"{lo // 60:02d}:{lo % 60:02d}–{hi // 60:02d}:{hi % 60:02d}"
+    else:
+        span = f"{lo // 60:02d}:{lo % 60:02d}–次日 {hi // 60:02d}:{hi % 60:02d}"
+    return False, f"现在 {now:%H:%M}，不在「{slot}」窗口 {span}，跳过"
+
+
+# 去重状态：记录「哪个数据日在哪个时段已经推过」。
+# 存成文件而不是内存 —— 云端每次都是全新 checkout，内存留不住。
+STATE_PATH = os.path.join(ROOT, "output", "notify_state.json")
+
+
+def _load_state() -> dict:
+    try:
+        with open(STATE_PATH, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _save_state(st: dict) -> None:
+    try:
+        os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
+        with open(STATE_PATH, "w", encoding="utf-8") as f:
+            json.dump(st, f, ensure_ascii=False, indent=2)
+    except Exception as e:  # noqa: BLE001
+        print(f"[警告] 记录推送状态失败（不影响本次推送）：{e}")
 
 
 def main() -> int:
@@ -446,6 +524,8 @@ def main() -> int:
     ap.add_argument("--preopen", action="store_true", help="开盘前提醒版（标题和首行不同）")
     ap.add_argument("--slot", default=None, choices=["preopen", "intraday", "close"],
                     help="本次属于哪个时段，用于拦截延迟投递（超窗不推）")
+    ap.add_argument("--force", action="store_true",
+                    help="忽略时间窗与去重，强制推一次（人工补发用）")
     args = ap.parse_args()
 
     try:
@@ -458,10 +538,30 @@ def main() -> int:
     sells = [s for s in (v.get("sells") or []) if s.get("action") not in (None, "", "持有")]
     buys = v.get("buys") or []
     _slot = args.slot or ("preopen" if args.preopen else None)
-    if _slot:
+    data_key = str(v.get("asof") or "")[:10]
+
+    if _slot and not args.force:
         ok, why = slot_ok(_slot)
         if not ok:
             print(f"[跳过] {why}")
+            return 0
+
+    # 数据新鲜度：比「几点钟」更本质。迟到的 cron 只要数据还是最新收盘日就值得推；
+    # 数据烂在几天前，哪怕卡在窗口正中也不推。
+    if _slot and data_key and not args.force:
+        try:
+            from datetime import date, datetime
+            gap = (date.today() - datetime.fromisoformat(data_key).date()).days
+            if gap > 8:
+                print(f"[跳过] 数据日 {data_key} 距今 {gap} 天，数据没更新，不推")
+                return 0
+        except (TypeError, ValueError):
+            pass
+
+    # 幂等：同一 data_date 同一时段只推一次。cron 重复触发、人工补跑都不会重复打扰。
+    if _slot and not args.force:
+        if _load_state().get(_slot) == data_key:
+            print(f"[跳过] {_slot} 已经推过 {data_key}，不重复发")
             return 0
 
     if args.if_action:
@@ -489,8 +589,14 @@ def main() -> int:
         print(f"正文 {len(body)} 字符 / {len(body.encode())} 字节")
         return 0
 
-    for line in dispatch(title, body, args.channel):
+    lines = dispatch(title, body, args.channel)
+    for line in lines:
         print(line, flush=True)
+    # 只要有一个通道真发成功，就记下「这个数据日这个时段已推」，避免重复。
+    if _slot and any(" ok" in x for x in lines):
+        st = _load_state()
+        st[_slot] = data_key
+        _save_state(st)
     return 0
 
 
