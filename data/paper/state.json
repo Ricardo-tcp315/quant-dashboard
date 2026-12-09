@@ -1,41 +1,41 @@
 {
   "summary": {
-    "cash": 6290.91,
-    "market_value": 2662.0,
-    "total": 8952.91,
+    "cash": 6084.99,
+    "market_value": 2871.0,
+    "total": 8955.99,
     "initial": 10000.0,
-    "total_ret": -0.104709,
-    "realized_pnl": -896.24,
-    "closed_n": 90,
-    "win_rate": 0.3889,
+    "total_ret": -0.104401,
+    "realized_pnl": -877.91,
+    "closed_n": 91,
+    "win_rate": 0.3956,
     "position_n": 1,
-    "exposure": 0.2973
+    "exposure": 0.3206
   },
   "stats": {
     "start": "2024-11-01",
-    "end": "2026-12-08",
-    "days": 511,
+    "end": "2026-12-09",
+    "days": 512,
     "initial": 10000.0,
-    "final": 8952.91,
-    "ret": -0.10470900000000005,
+    "final": 8955.99,
+    "ret": -0.10440100000000008,
     "mdd": -0.2892924117753555,
-    "sharpe": -0.18117878839772125,
-    "win_rate": 0.4196078431372549
+    "sharpe": -0.18013542449665892,
+    "win_rate": 0.4207436399217221
   },
   "positions": [
     {
-      "code": "601009",
-      "name": "南京银行",
-      "cost": 13.2132,
-      "shares": 200,
-      "buy_date": "2026-12-02",
+      "code": "600177",
+      "name": "雅戈尔",
+      "cost": 9.5395,
+      "shares": 300,
+      "buy_date": "2026-12-09",
       "target_days": 15,
-      "stop_loss": 12.43,
+      "stop_loss": 9.05,
       "note": "模拟盘",
-      "last_price": 13.31,
-      "market_value": 2662.0,
-      "unrealized": 19.36,
-      "unrealized_ret": 0.007326
+      "last_price": 9.57,
+      "market_value": 2871.0,
+      "unrealized": 9.15,
+      "unrealized_ret": 0.003197
     }
   ],
   "closed": [
@@ -1117,6 +1117,18 @@
       "sell_date": "2026-12-02",
       "pnl": 52.89,
       "ret": 0.024701,
+      "reason": "掉出推荐名单"
+    },
+    {
+      "code": "601009",
+      "name": "南京银行",
+      "cost": 13.2132,
+      "sell_price": 13.3366,
+      "shares": 200,
+      "buy_date": "2026-12-02",
+      "sell_date": "2026-12-09",
+      "pnl": 18.33,
+      "ret": 0.009343,
       "reason": "掉出推荐名单"
     }
   ]
