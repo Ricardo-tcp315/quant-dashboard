@@ -1,26 +1,26 @@
 {
   "summary": {
     "cash": 6084.99,
-    "market_value": 2835.0,
-    "total": 8919.99,
+    "market_value": 2793.0,
+    "total": 8877.99,
     "initial": 10000.0,
-    "total_ret": -0.108001,
+    "total_ret": -0.112201,
     "realized_pnl": -877.91,
     "closed_n": 91,
     "win_rate": 0.3956,
     "position_n": 1,
-    "exposure": 0.3178
+    "exposure": 0.3146
   },
   "stats": {
     "start": "2024-11-01",
-    "end": "2026-12-10",
-    "days": 513,
+    "end": "2026-12-11",
+    "days": 514,
     "initial": 10000.0,
-    "final": 8919.99,
-    "ret": -0.10800100000000001,
+    "final": 8877.99,
+    "ret": -0.112201,
     "mdd": -0.2892924117753555,
-    "sharpe": -0.19005096876769242,
-    "win_rate": 0.419921875
+    "sharpe": -0.20166849729961736,
+    "win_rate": 0.4191033138401559
   },
   "positions": [
     {
@@ -32,10 +32,10 @@
       "target_days": 15,
       "stop_loss": 9.05,
       "note": "模拟盘",
-      "last_price": 9.45,
-      "market_value": 2835.0,
-      "unrealized": -26.85,
-      "unrealized_ret": -0.009382
+      "last_price": 9.31,
+      "market_value": 2793.0,
+      "unrealized": -68.85,
+      "unrealized_ret": -0.024058
     }
   ],
   "closed": [
@@ -665,7 +665,7 @@
     },
     {
       "code": "601988",
-      "name": "中国银行",
+      "name": "XD中国银",
       "cost": 6.1361,
       "sell_price": 5.944,
       "shares": 400,
@@ -1085,7 +1085,7 @@
     },
     {
       "code": "601328",
-      "name": "交通银行",
+      "name": "XD交通银",
       "cost": 8.2683,
       "sell_price": 8.3516,
       "shares": 300,
